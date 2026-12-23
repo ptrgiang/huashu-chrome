@@ -140,6 +140,15 @@ npx huashu-chrome doctor
 看到「握手正常 · Chrome 扩展在线」就成了。桥进程由 agent 首次调用时自动拉起
 （doctor 发现桥没跑也会先拉一个再探），你不用手动开任何东西。
 
+**从本地 checkout 使用这个 fork：** 上面的 `npx` 命令运行已发布的 npm 包。使用 Node.js 20 或以上版本，在仓库根目录运行：
+
+```bash
+npm ci
+node src/cli.js install
+```
+
+然后在 Chrome 的「加载已解压的扩展程序」中选择同一 checkout 的 `extension/` 目录。`node src/cli.js install` 会把已识别的 MCP 客户端配置为使用这个 checkout，并在第一次工具调用前启动桥。重启后，MCP 初始化会再次启动桥，扩展会在桥出现后自动重连。只开着 Chrome、没有启动 agent 时，从 checkout 根目录运行 `node src/cli.js doctor`。Chrome 不能启动缺失的 Node 进程。这个 fork 不会安装 OS 登录项。
+
 ### 语言
 
 单次运行可用 `--lang en` 或 `--lang zh-CN` 选择 CLI 和安装引导页的语言：
@@ -415,20 +424,21 @@ MCP 这一侧记着选定的 profile（来自 `--profile` 或 agent 最近一次
 
 有些活该交给脚本而不是 agent：每小时调一次站点 API 的 Python 报表、Playwright、`curl`。`huashu-chrome run` 把一个 Chrome profile 在某个站点的登录交给这样的脚本，cookie 全程不经过 agent、桥日志和审计文件。
 
-1. 在要借登录的那个 profile 里打开侧栏 →「把登录状态借给本机脚本」，打开对应站点。Chrome 会请求一次可选的 cookie 权限；最后一个站点关掉时权限会交还。
-2. 用 huashu-chrome 启动脚本：
+1. 在要借登录的 profile 里打开侧栏或选项页 →「把登录状态借给本机脚本」。新 profile 的列表初始为空。添加显示名称和 HTTPS URL。扩展在该 profile 的本地存储 `hcHandoffSites` 中保存名称和规范化后的 HTTPS origin。URL 路径、查询参数和片段会丢弃。可以改名或移除条目。添加站点不会开启共享。
+2. 只有与内置预设 host 完全匹配的 host 才会显示固定 grant ID 和开关。之前已开启的 grant 仍会显示。手动打开对应开关后，Chrome 会请求可选的 cookie 权限。关闭最后一个已开启的 grant 会交还权限。移除受支持的站点会关闭对应 grant。其他 origin 可保存并作为浏览器快捷入口打开，没有共享开关。
+3. 用 huashu-chrome 启动脚本：
 
 ```bash
-huashu-chrome grants                                   # 哪个 profile 借出了哪个站点
+huashu-chrome grants                                   # 每个 profile 的内置 grant 状态
 huashu-chrome run --grant amazon-sc -- python report.py  # 会话 JSON 走脚本的 stdin
 huashu-chrome run --grant amazon-sc --format storage-state -- node scrape.js   # Playwright 的 storageState
 huashu-chrome run --grant amazon-sc --format netscape -- curl -b /dev/stdin https://…
 ```
 
-- **站点是固定的 grant，不是 URL。** 脚本只说 grant 名（`amazon-sc` = Amazon Seller Central），它覆盖哪些域名、哪些 cookie 由扩展定义，调用方没法把范围扩到别的站。
+- **脚本使用预定义 grant ID。** 例如 `amazon-sc` 对应扩展定义的精确主机和 cookie 域名。自定义站点名称只是本机快捷入口，不会增加 grant。
 - **要么对的账号，要么失败。** 只有一个 profile 借出该站点时自动用它并记下（`~/.huashu-chrome/handoff.json`）；有好几个时用 `--profile 工作`（名字或 ID）指定。记下的那个 profile 没开着就直接失败，不会换成别的账号。
 - **路上是密文。** 脚本这一侧生成一次性密钥对，扩展用它加密 cookie，桥只转发密文。不带 `-- COMMAND` 时只打印摘要（profile、cookie 数、最早过期时间），不打印值。
-- **不给 agent 用。** 这几条命令不是 MCP 工具；除了 `huashu-chrome run`，桥对任何客户端都拒绝。
+- **只供本机脚本使用。** 这些命令不是 MCP 工具。桥只接受 `huashu-chrome run` 发出的 handoff 命令。
 
 ### 两个实现选择
 

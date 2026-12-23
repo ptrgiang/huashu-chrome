@@ -196,30 +196,104 @@ async function renderSessions() {
 //
 // 用户以前只看得到一盏灯，分不清是扩展断了、本地端没起、还是根本没有 agent 在跑。
 // 每盏红灯旁边直接给能复制的修法。
+//
+// 商店版（manifest 带 update_url）照旧指向 npm 上的正式包；手动加载的本 fork
+// 构建要配本 fork 的本地端，npx @latest 装的是上游，不含这里的修复。
+// 打开侧栏时若断着，自动请求一次重连（同一时刻只发一个）；仍断着就给出
+// 怎么拉起本地端：打开已配置的 MCP 客户端会自动启动它，也可以在终端跑 doctor；「重连」拉不起一个没在跑的进程。
 
-function light(state, name, sub, cmd) {
+const STORE_BUILD = 'update_url' in chrome.runtime.getManifest();
+const CMD = STORE_BUILD
+  ? { install: 'npx -y huashu-chrome@latest install', doctor: 'npx huashu-chrome doctor' }
+  : { install: 'node src/cli.js install', doctor: 'node src/cli.js doctor', doctorCli: 'huashu-chrome doctor' };
+$('doctorCmd').textContent = CMD.doctor;
+
+function copyButton(cmd) {
+  const btn = el('button', 'btn ghost', t('panel_copy'));
+  btn.type = 'button';
+  btn.setAttribute('aria-label', t('panel_copy_command', [cmd]));
+  btn.onclick = async () => {
+    try { await navigator.clipboard.writeText(cmd); btn.textContent = t('panel_copied'); } catch { btn.textContent = t('panel_copy_manual'); }
+    setTimeout(() => { btn.textContent = t('panel_copy'); }, 1600);
+  };
+  return btn;
+}
+
+// parts：字符串是一行说明；{ cmd, label } 是一条可复制的命令（label 可省）。
+function light(state, name, ...parts) {
   const row = el('div', 'light');
   const d = el('span', `dot ${state}`);
   const txt = el('div');
   txt.appendChild(el('div', 'name', name));
-  if (sub) txt.appendChild(el('div', 'sub', sub));
-  if (cmd) {
+  for (const part of parts) {
+    if (!part) continue;
+    if (typeof part === 'string') { txt.appendChild(el('div', 'sub', part)); continue; }
+    if (part.label) txt.appendChild(el('div', 'cmd-label', part.label));
     const c = el('div', 'cmd');
-    const code = el('code', null, cmd);
-    const btn = el('button', 'btn ghost', t('panel_copy'));
-    btn.onclick = async () => {
-      try { await navigator.clipboard.writeText(cmd); btn.textContent = t('panel_copied'); } catch { btn.textContent = t('panel_copy_manual'); }
-      setTimeout(() => { btn.textContent = t('panel_copy'); }, 1600);
-    };
-    c.append(code, btn);
+    c.append(el('code', null, part.cmd), copyButton(part.cmd));
     txt.appendChild(c);
   }
   row.append(d, txt);
   return row;
 }
 
+// 断开时怎么办：按构建给出对应的命令。
+function offlineParts(r) {
+  const heartbeat = r.lastRx ? t('panel_cli_heartbeat_short', [relTime(r.lastRx)]) : null;
+  if (STORE_BUILD) {
+    return r.lastRx
+      ? [t('panel_cli_last_heartbeat', [relTime(r.lastRx)]), { cmd: CMD.doctor }]
+      : [t('panel_cli_never_used_setup'), { cmd: CMD.install }];
+  }
+  // SW 重启后 lastRx 归零，「从没连过」分不清是首装还是重启过——两种都给。
+  return [
+    heartbeat,
+    t('panel_cli_start_after_reboot'),
+    { label: t('panel_cmd_if_cli'), cmd: CMD.doctorCli },
+    { label: t('panel_cmd_in_fork'), cmd: CMD.doctor },
+    t('panel_cli_first_install_fork'),
+    { cmd: CMD.install },
+  ];
+}
+
+let connSeq = 0;
+let autoTried = false;
+let connecting = null;
+let fastTimer = null;
+
+// 同一时刻只发一个 connect；并发的调用共享同一个结果。
+function connectNow() {
+  connecting ||= send({ __hcPopup: 'connect' }).finally(() => { connecting = null; });
+  return connecting;
+}
+
+function setReconnBusy(busy) {
+  $('reconn').disabled = busy;
+  $('reconn').textContent = t(busy ? 'panel_reconnect_connecting' : 'panel_reconnect');
+}
+
+function setPill(state, text) {
+  $('pilldot').className = `dot ${state}`;
+  $('pilltxt').textContent = text;
+}
+
 async function renderConn(sessionCount) {
-  const r = (await send({ __hcPopup: 'status' })) || {};
+  const seq = ++connSeq;
+  let r = (await (connecting || send({ __hcPopup: 'status' }))) || {};
+  let didAuto = false;
+  if (!r.connected && !autoTried) {
+    // 打开侧栏时断着：立刻请求一次重连，而不是等 30 秒一次的自愈 alarm。
+    autoTried = true;
+    if (seq === connSeq) { setPill('warn', t('panel_pill_reconnecting')); setReconnBusy(true); }
+    didAuto = true;
+    r = (await connectNow()) || r;
+  }
+  if (seq !== connSeq) {
+    // 有更新的一次渲染在路上，别用旧结果覆盖它；它可能早于重连结果，再刷一次。
+    if (didAuto) void refreshAll();
+    return;
+  }
+
   const box = $('lights');
   box.textContent = '';
   box.appendChild(light('ok', t('panel_extension_running', [MINE]), t('panel_extension_installed')));
@@ -227,26 +301,28 @@ async function renderConn(sessionCount) {
   let pill = ['bad', t('panel_pill_not_connected')];
   if (r.connected) {
     const level = compat({ ext: MINE, cli: r.bridge });
-    const note = compatNote(level, { ext: MINE, cli: r.bridge, locale: document.documentElement.lang });
     const needCli = level === 'cli-old' || (level === 'protocol' && cmpVersion(MINE, r.bridge) > 0);
-    box.appendChild(light(note ? 'warn' : 'ok', t('panel_cli_name', [r.bridge || '?']), note || t('panel_cli_connected'), needCli ? 'npx -y huashu-chrome@latest install' : null));
+    let note = compatNote(level, { ext: MINE, cli: r.bridge, locale: document.documentElement.lang });
+    // 本 fork 的构建：升级本地端要从本 fork 装，不是 npm 上的上游版本。
+    if (needCli && !STORE_BUILD) note = t('panel_cli_update_fork', [r.bridge || '?', MINE]);
+    box.appendChild(light(note ? 'warn' : 'ok', t('panel_cli_name', [r.bridge || '?']), note || t('panel_cli_connected'), needCli ? { cmd: CMD.install } : null));
     pill = note ? ['warn', t('panel_pill_connected_update')] : ['ok', t('panel_pill_connected')];
   } else {
-    const never = !r.lastRx;
-    box.appendChild(light('bad', t('panel_cli_disconnected'),
-      never ? t('panel_cli_never_used_setup')
-        : t('panel_cli_last_heartbeat', [relTime(r.lastRx)]),
-      never ? 'npx -y huashu-chrome@latest install' : 'npx huashu-chrome doctor'));
+    box.appendChild(light('bad', t('panel_cli_disconnected'), ...offlineParts(r)));
     if (r.offscreenError) box.appendChild(light('warn', t('panel_background_doc_error'), r.offscreenError));
   }
   $('reconnRow').hidden = !!r.connected;
+  setReconnBusy(!!connecting);
 
   box.appendChild(sessionCount
     ? light('ok', t(`panel_agents_online_${sessionCount === 1 ? 'one' : 'many'}`, [sessionCount]), t('panel_agents_colors_hint'))
     : light('', t('panel_no_agents'), t('panel_no_agents_hint')));
 
-  $('pilldot').className = `dot ${pill[0]}`;
-  $('pilltxt').textContent = pill[1];
+  setPill(...pill);
+
+  // 断着时 3 秒复查一次，本地端一起来就能马上变绿（桥的心跳不写 storage）。
+  clearTimeout(fastTimer);
+  if (!r.connected) fastTimer = setTimeout(refreshAll, 3000);
 }
 
 async function refreshAll() {
@@ -255,11 +331,10 @@ async function refreshAll() {
 }
 
 $('reconn').onclick = async () => {
-  $('reconn').disabled = true;
-  $('reconn').textContent = t('panel_reconnect_connecting');
-  await send({ __hcPopup: 'connect' });
-  $('reconn').disabled = false;
-  $('reconn').textContent = t('panel_reconnect');
+  const pending = connectNow();
+  setReconnBusy(true);
+  setPill('warn', t('panel_pill_reconnecting'));
+  await pending;
   refreshAll();
 };
 

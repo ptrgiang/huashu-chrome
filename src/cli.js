@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { readBridgeInfo, DEFAULT_PORT, HOME, AUDIT_FILE, LOG_FILE } from './lib/paths.js';
+import { DEFAULT_PORT, HOME, AUDIT_FILE, LOG_FILE } from './lib/paths.js';
 import { VERSION } from './lib/version.js';
 import { createTranslator, parseLanguageArgs, resolveLocale } from './lib/i18n.js';
 import { cliMessages } from './locales/cli.js';
@@ -110,7 +110,7 @@ switch (cmd) {
 
   case 'install': {
     const { install } = await import('./install.js');
-    await install({ yes: !has('--dry-run'), only: flag('--only', null), locale });
+    await install({ yes: !has('--dry-run'), only: flag('--only', null), locale, ensureBridge: ensureLocalBridgeReady });
     break;
   }
 
@@ -126,7 +126,8 @@ switch (cmd) {
   case 'run':
   case 'grants': {
     const { runCli } = await import('./handoff/cli.js');
-    process.exitCode = await runCli(cmd, argv.slice(1));
+    // 重启后第一件事就是跑本机脚本时，桥还没人拉起来。runCli 只在参数合法后才调它
+    process.exitCode = await runCli(cmd, argv.slice(1), { ensureBridge: ensureLocalBridgeReady });
     break;
   }
 
@@ -173,7 +174,27 @@ switch (cmd) {
 ${t('configDirectory')} ${HOME}`);
 }
 
+// 真实 CLI 入口（install / doctor / run / grants）共用的一处：确认本地桥进程在跑，
+// 不在就拉起，拿回校验过的 {pid, port, token, version, startedAt}，或者安全地失败。
+async function ensureLocalBridgeReady() {
+  const { ensureLocalBridge } = await import('./lib/rpc.js');
+  return ensureLocalBridge({ timeoutMs: 8000 });
+}
+
+// 上面的 switch 在模块求值期间就 await 了 doctor()，所以这里只能放函数声明（会提升），
+// 放 const 会撞上暂时性死区。
+// 错误只透出形如 EADDRINUSE 的错误码，不转述底层文本（可能来自别的进程或系统）
+function safeCode(e) {
+  return typeof e?.code === 'string' && /^[A-Z][A-Z0-9_]{1,40}$/.test(e.code) ? e.code : '';
+}
+
+function portCommand(port) {
+  return process.platform === 'win32' ? `netstat -ano | findstr :${port}` : `lsof -i :${port}`;
+}
+
 async function doctor() {
+  // 刚拉起的桥，扩展要过几秒才重连上来（它有退避）。等这么久再下「没连上」的结论
+  const EXTENSION_WAIT_MS = 8000;
   const ok = (s) => console.log(`  ✅ ${s}`);
   const bad = (s, fix) => { console.log(`  ❌ ${s}`); if (fix) console.log(`     → ${fix}`); };
 
@@ -183,30 +204,24 @@ async function doctor() {
   fs.existsSync(HOME) ? ok(HOME) : bad(`${HOME} ${t('missing')}`, t('createHomeHint'));
 
   console.log(`\n${t('bridge')}`);
-  let info = readBridgeInfo();
-  let alive = false;
-  if (info) { try { process.kill(info.pid, 0); alive = true; } catch {} }
-  if (!alive) {
-    // 桥没跑时以前直接放弃探测，打一句「不用管」然后接着「扩展 ✅」——新机器上
-    // 装完扩展跑 doctor 看到的就是这个假绿，引导页承诺的「扩展在线」永远看不到。
-    // 桥本来就是谁先用谁拉起的，doctor 自己拉一个再探，才探得到真相。
-    console.log(`  ·  ${t('bridgeStarting', { stalePid: info ? t('bridgeStalePid', { pid: info.pid }) : '' })}`);
-    const { tryStartBridge } = await import('./lib/rpc.js');
-    tryStartBridge();
-    const until = Date.now() + 6000;
-    while (Date.now() < until) {
-      await new Promise((r) => setTimeout(r, 300));
-      info = readBridgeInfo();
-      if (info?.pid) { try { process.kill(info.pid, 0); alive = true; break; } catch {} }
-    }
-    if (!alive) {
-      bad(t('bridgeCouldNotStart'), t('bridgeStartDetails', { log: LOG_FILE, port: DEFAULT_PORT }));
-    }
+  // 不再只看 bridge.json 里的 pid 还活不活：pid 会被系统复用，活着也不等于是我们的桥、
+  // 更不等于端口上答得了话。交给 ensureLocalBridge 去校验，不在就顺手拉起来再探。
+  console.log(`  ·  ${t('bridgeChecking')}`);
+  let info = null;
+  try {
+    info = await ensureLocalBridgeReady();
+  } catch (e) {
+    const code = safeCode(e);
+    bad(`${t('bridgeCouldNotStart')}${code ? ` (${code})` : ''}`,
+      t('bridgeStartDetails', { log: LOG_FILE, port: DEFAULT_PORT, portCommand: portCommand(DEFAULT_PORT) }));
   }
-  if (alive) {
+  if (info) {
     ok(t('bridgePid', { pid: info.pid, port: info.port, startedAt: info.startedAt ? new Date(info.startedAt).toLocaleTimeString(locale, { hour12: false }) : '?' }));
     {
-      const r = await probe(info, t);
+      const r = await probe(info, t, {
+        extensionWaitMs: EXTENSION_WAIT_MS,
+        onWait: () => console.log(`  ·  ${t('waitingForExtension', { seconds: Math.round(EXTENSION_WAIT_MS / 1000) })}`),
+      });
       r.ok ? ok(`${t('handshakeOk')}${r.extensionOnline ? ` · ${t('extensionOnline', { version: r.extensionVersion })}` : ''}`) : bad(t('handshakeFailed', { error: r.error }));
       if (r.extensionVersion) {
         const level = compat({ ext: r.extensionVersion, cli: VERSION, extProtocol: r.extensionProtocol });
@@ -416,19 +431,66 @@ async function dev({ once, debounceMs }) {
   });
 }
 
-function probe(info, t) {
+// 握手探测。用 ws 包而不是全局 WebSocket：Node 20 没有全局 WebSocket，
+// 而 package.json 承诺 node >= 20。ws 默认也不发 Origin 头，桥靠这一点认出 agent。
+//
+// extensionWaitMs > 0 且握手时扩展还没连上：同一条连接上等桥广播 extension_online，
+// 最多等这么久。等到了再握一次手拿完整的扩展信息——最多两次探测，不轮询。
+async function probe(info, t, { extensionWaitMs = 0, onWait } = {}) {
+  const { default: WebSocket } = await import('ws');
+  const first = await probeOnce(WebSocket, info, t, { waitMs: extensionWaitMs, onWait });
+  if (!first.cameOnline) return first;
+  const second = await probeOnce(WebSocket, info, t);
+  return second.ok ? second : { ...first, extensionOnline: true };
+}
+
+function probeOnce(WebSocket, info, t, { waitMs = 0, onWait } = {}) {
   return new Promise((resolve) => {
-    const ws = new WebSocket(`ws://127.0.0.1:${info.port}`);
-    const timeout = setTimeout(() => { ws.close(); resolve({ ok: false, error: t('probeTimeout') }); }, 3000);
-    ws.onerror = () => { clearTimeout(timeout); resolve({ ok: false, error: t('probeConnectionRefused') }); };
+    let welcome = null;
+    let settled = false;
+    let timer = null;
+    let waitTimer = null;
+    let ws;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(waitTimer);
+      try { ws?.close(); } catch { /* 已经断了 */ }
+      resolve(result);
+    };
+    timer = setTimeout(() => finish(welcome || { ok: false, error: t('probeTimeout') }), 3000);
+    try {
+      ws = new WebSocket(`ws://127.0.0.1:${info.port}`);
+    } catch {
+      finish({ ok: false, error: t('probeConnectionRefused') });
+      return;
+    }
+    ws.onerror = () => finish(welcome || { ok: false, error: t('probeConnectionRefused') });
+    ws.onclose = () => finish(welcome || { ok: false, error: t('probeClosed') });
     ws.onopen = () => ws.send(JSON.stringify({ type: 'hello', role: 'agent', token: info.token, client: 'doctor', v: 1 }));
     ws.onmessage = (ev) => {
-      clearTimeout(timeout);
-      const m = JSON.parse(ev.data);
-      ws.close();
-      resolve(m.type === 'welcome'
-        ? { ok: true, extensionOnline: m.extensionOnline, extensionVersion: m.extensionVersion, extensionProtocol: m.extensionProtocol, versionMismatch: m.versionMismatch, extensions: m.extensions || [] }
-        : { ok: false, error: JSON.stringify(m) });
+      let m;
+      try { m = JSON.parse(String(ev.data)); } catch { finish(welcome || { ok: false, error: t('probeBadReply') }); return; }
+      if (!welcome) {
+        if (m?.type !== 'welcome') {
+          // 拒绝原因只报错误码，不把桥回的整段 JSON 印出来
+          const code = safeCode(m?.error);
+          finish({ ok: false, error: code ? t('probeRejectedCode', { code }) : t('probeRejected') });
+          return;
+        }
+        welcome = {
+          ok: true, extensionOnline: !!m.extensionOnline, extensionVersion: m.extensionVersion,
+          extensionProtocol: m.extensionProtocol, versionMismatch: m.versionMismatch,
+          extensions: Array.isArray(m.extensions) ? m.extensions : [],
+        };
+        if (welcome.extensionOnline || !(waitMs > 0)) { finish(welcome); return; }
+        clearTimeout(timer);
+        onWait?.();
+        waitTimer = setTimeout(() => finish(welcome), waitMs);
+        return;
+      }
+      if (m?.type === 'event' && m.event === 'extension_online') finish({ ...welcome, cameOnline: true });
     };
   });
 }

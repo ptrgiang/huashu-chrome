@@ -121,6 +121,15 @@ npx huashu-chrome doctor
 
 When you see “Handshake OK · Chrome extension online,” setup is complete. The bridge starts automatically when an agent first calls it. If doctor finds that it is not running, it starts the bridge before checking. You do not need to start anything by hand.
 
+**Using this fork from a local checkout:** The `npx` commands above run the published npm package. With Node.js 20 or newer, run these commands from the repository root:
+
+```bash
+npm ci
+node src/cli.js install
+```
+
+Load the `extension/` folder from this same checkout in Chrome with **Load unpacked**. `node src/cli.js install` configures detected MCP clients to use this checkout and starts its bridge before the first tool call. After a reboot, MCP initialization starts it again and the extension reconnects when the bridge appears. If you use Chrome without an agent, run `node src/cli.js doctor` from the checkout. Chrome cannot launch a missing Node process. This fork does not install an OS login item.
+
 ### Language
 
 Use --lang en or --lang zh-CN to choose the CLI and installation-guide language for one run. For example:
@@ -354,20 +363,21 @@ The MCP server remembers the chosen profile (from --profile or the agent’s las
 
 Some jobs belong in a script, not an agent: a Python report that calls a site’s API every hour, a Playwright run, a `curl`. `huashu-chrome run` gives such a script the login of one Chrome profile for one site, without the cookies ever passing through an agent, the bridge log or the audit file.
 
-1. In the profile whose login you want, open the side panel → **Share login with local scripts** and turn the site on. Chrome asks for the optional cookie permission once. Turning the last site off gives it back.
-2. Run your script through huashu-chrome:
+1. In the profile whose login you want, open the side panel or options page → **Share login with local scripts**. New profiles start with an empty list. Add a display name and HTTPS URL. The extension keeps the name and normalized HTTPS origin in that profile's local storage under `hcHandoffSites`. It drops the URL path, query and fragment. You can rename or remove entries. Adding one does not turn sharing on.
+2. A host that exactly matches a supported built-in host shows its grant's stable ID and toggle. Previously enabled grants remain visible. Turn the matching toggle on explicitly to request Chrome's optional cookie permission. Turning off the last enabled grant returns that permission. Removing a supported site turns its grant off. Other origins can be saved and opened as browser links with no sharing toggle.
+3. Run your script through huashu-chrome:
 
 ```bash
-huashu-chrome grants                                   # which profile shares which site
+huashu-chrome grants                                   # built-in grant status per profile
 huashu-chrome run --grant amazon-sc -- python report.py  # session JSON on the script's stdin
 huashu-chrome run --grant amazon-sc --format storage-state -- node scrape.js   # Playwright storageState
 huashu-chrome run --grant amazon-sc --format netscape -- curl -b /dev/stdin https://…
 ```
 
-- **Sites are fixed grants, not URLs.** The script names a grant (`amazon-sc` = Amazon Seller Central); which hosts and cookie domains that covers is defined in the extension, so a caller cannot widen it to another site.
+- **Scripts use predefined grant IDs.** For example, `amazon-sc` maps to the exact hosts and cookie domains defined by the extension. A saved site label stays a local shortcut and does not add a grant.
 - **The right account or nothing.** With one profile sharing the site, run uses it and remembers it (`~/.huashu-chrome/handoff.json`). With several, pass `--profile Work` (name or ID). If the remembered profile is closed, run fails instead of taking a different account.
 - **Encrypted on the way.** The script side makes a one-time key pair; the extension encrypts the cookies to it; the bridge only relays ciphertext. Without `-- COMMAND`, run prints a summary (profile, cookie count, earliest expiry) and no values.
-- **Not for agents.** These commands are not MCP tools, and the bridge refuses them from any client other than `huashu-chrome run`.
+- **Local scripts only.** These commands are not MCP tools. The bridge accepts handoff commands only from `huashu-chrome run`.
 
 ### Two implementation choices
 

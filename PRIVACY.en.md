@@ -21,7 +21,8 @@ We collect no data. There is no registration, telemetry, or usage reporting. All
 ## How sensitive information is handled
 
 - Before writing logs to disk, the extension automatically redacts **credentials such as passwords, tokens, and 2FA recovery codes**, to reduce the risk of plaintext credentials appearing in audit logs.
-- Your browser's login sessions, including cookies, remain in your browser. Agents use those sessions through the extension to operate pages; the login sessions themselves do not leave the browser.
+- Saved site display names and HTTPS origins are kept in the extension's local storage for that Chrome profile under `hcHandoffSites`. URL paths, queries and fragments are discarded. Saving a site does not enable sharing.
+- Page automation uses the login session in Chrome. If you explicitly enable a supported grant and run `huashu-chrome run`, the extension encrypts that grant's cookies for the local script. Cookie values are delivered to that local process. The agent cannot access them, and they are omitted from bridge and audit logs.
 
 ## Your rights
 

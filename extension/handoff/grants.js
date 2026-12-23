@@ -27,6 +27,19 @@ const PRESETS = [
     // A tab here is signed out; its cookies would not log anything in.
     signInPaths: ['/ap/signin', '/signin'],
   },
+  {
+    id: 'musescore',
+    label: 'MuseScore',
+    hosts: ['musescore.com'],
+    cookieUrls: [
+      'https://musescore.com/',
+      'https://musescore.com/sheetmusic',
+      'https://musescore.com/api/jmuse',
+    ],
+    cookieDomains: ['musescore.com'],
+    openUrl: 'https://musescore.com/sheetmusic',
+    signInPaths: ['/user/login', '/user/register', '/oauth/authorize', '/oauth/authorize-new'],
+  },
   // Social accounts read by a local dashboard (Social Hub): read-only API calls with the profile's own login.
   {
     id: 'threads',

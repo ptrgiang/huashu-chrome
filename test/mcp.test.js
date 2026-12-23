@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { scheduleBridgeWarmup } from '../src/mcp-server.js';
 
 const CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'src', 'cli.js');
 
@@ -15,7 +16,8 @@ test('agent 能通过 stdio 挂上 MCP server 并拿到工具表', async () => {
     args: [CLI, 'mcp', '--client', 'test'],
     // SDK 默认只给子进程传一小撮环境变量，HUASHU_CHROME_HOME 会被丢掉，
     // 子进程的审计就写回用户真实的 audit.jsonl（见 test/isolated-home.js）
-    env: { ...process.env },
+    // 预热显式关掉：这个测试只要工具表，绝不能顺手拉起真桥（固定端口）
+    env: { ...process.env, HUASHU_CHROME_BRIDGE_WARMUP: 'off' },
   });
   const client = new Client({ name: 'test', version: '0' }, { capabilities: {} });
   await client.connect(transport);
@@ -90,5 +92,37 @@ test('agent 能通过 stdio 挂上 MCP server 并拿到工具表', async () => {
 
   } finally {
     await client.close();
+  }
+});
+
+// 预热：initialize 之后在后台拉桥。这里只用注入的 ensure，从不碰真桥
+test('MCP 桥预热：可关、只跑一次 ensure、失败只在 stderr 说一句且不带底层细节', async () => {
+  let calls = 0;
+  const lines = [];
+  const log = (l) => lines.push(l);
+
+  for (const off of ['off', 'OFF', '0', 'false', 'no']) {
+    assert.equal(scheduleBridgeWarmup({ env: { HUASHU_CHROME_BRIDGE_WARMUP: off }, ensure: () => { calls++; }, log }), null);
+  }
+  assert.equal(calls, 0);
+
+  const info = { pid: 1, port: 9, token: 't', version: '1.0.0' };
+  const ok = scheduleBridgeWarmup({ env: {}, ensure: async () => { calls++; return info; }, log });
+  assert.ok(ok instanceof Promise);
+  assert.equal(await ok, info);
+  assert.equal(calls, 1);
+  assert.deepEqual(lines, []);
+
+  // 同步抛错和异步 reject 都不能变成未处理的 rejection，也不能把错误原文带出来
+  for (const ensure of [
+    () => { throw new Error('secret /home/u/.huashu-chrome/bridge.json token=abc'); },
+    async () => { throw Object.assign(new Error('token=abc'), { code: 'EADDRINUSE' }); },
+  ]) {
+    assert.equal(await scheduleBridgeWarmup({ env: {}, ensure, log }), null);
+  }
+  assert.equal(lines.length, 2);
+  for (const l of lines) {
+    assert.match(l, /warm-up failed/);
+    assert.doesNotMatch(l, /token|secret|bridge\.json/);
   }
 });

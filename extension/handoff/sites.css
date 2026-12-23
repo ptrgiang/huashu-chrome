@@ -1,0 +1,121 @@
+/* "Share login with local scripts" site list (rows.js), shared by the side
+   panel and the options page. Colors come from each page's own variables,
+   with fallbacks so either page renders correctly in light and dark mode. */
+
+.sites {
+  --s-ink: var(--ink, #1c1917);
+  --s-mute: var(--mute, #78716c);
+  --s-line: var(--line, rgba(0,0,0,.07));
+  --s-soft: var(--soft, rgba(0,0,0,.04));
+  --s-card: var(--card, #fff);
+  --s-ok: var(--ok, #16a34a);
+  --s-bad: var(--bad, #dc2626);
+  --s-accent: var(--accent, #2563eb);
+  --s-field: var(--card, #fff);
+  container-type: inline-size;
+  display: flex; flex-direction: column; gap: 10px;
+  color: var(--s-ink);
+}
+@media (prefers-color-scheme: dark) {
+  .sites { --s-ink: var(--ink, #f2f2f2); --s-mute: var(--mute, #a1a1aa); --s-line: var(--line, rgba(255,255,255,.08));
+           --s-soft: var(--soft, rgba(255,255,255,.05)); --s-card: var(--card, #1f1f1f); --s-ok: var(--ok, #22c55e);
+           --s-bad: var(--bad, #f87171); --s-accent: var(--accent, #60a5fa); --s-field: rgba(255,255,255,.03); }
+  /* Light accents in dark mode: dark text keeps solid buttons readable. */
+  .sites-btn.primary, .sites-btn.danger.solid { color: #0b0f19; }
+}
+.sites [hidden] { display: none !important; }
+.sites p { margin: 0; }
+
+/* ---------- add form ---------- */
+.sites-add {
+  display: grid; gap: 8px; grid-template-columns: 1fr;
+  padding: 10px; border: 1px dashed var(--s-line); border-radius: 10px; background: var(--s-soft);
+}
+@container (min-width: 460px) {
+  .sites-add { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto; align-items: end; }
+  .sites-add .sites-msg { grid-column: 1 / -1; }
+}
+.sites-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.sites-label { font-size: 11px; font-weight: 500; color: var(--s-mute); letter-spacing: .2px; }
+.sites-input {
+  min-width: 0; width: 100%; font: inherit; font-size: 12.5px; line-height: 1.4;
+  padding: 6px 8px; border: 1px solid var(--s-line); border-radius: 7px;
+  color: var(--s-ink); background: var(--s-field);
+}
+.sites-input::placeholder { color: var(--s-mute); opacity: .8; }
+.sites-input:focus-visible { outline: 2px solid var(--s-accent); outline-offset: 1px; border-color: transparent; }
+.sites-input[aria-invalid="true"] { border-color: var(--s-bad); }
+.sites-input[readonly] { opacity: .7; }
+
+/* ---------- buttons ---------- */
+.sites-btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  font: inherit; font-size: 12px; line-height: 1.3; min-height: 28px;
+  padding: 5px 10px; border: 1px solid var(--s-line); border-radius: 7px;
+  background: var(--s-card); color: var(--s-ink); cursor: pointer; text-decoration: none; white-space: nowrap;
+}
+.sites-btn:hover { background: var(--s-soft); }
+.sites-btn.primary { background: var(--s-accent); border-color: transparent; color: #fff; }
+.sites-btn.primary:hover { filter: brightness(1.08); }
+.sites-btn.danger { color: var(--s-bad); }
+.sites-btn.danger.solid { background: var(--s-bad); border-color: transparent; color: #fff; }
+.sites-btn.link::after { content: '↗'; font-size: 11px; opacity: .7; }
+.sites-btn:disabled { opacity: .45; cursor: default; filter: none; }
+.sites-btn:focus-visible { outline: 2px solid var(--s-accent); outline-offset: 2px; }
+
+/* ---------- status lines ---------- */
+.sites-msg { font-size: 11.5px; color: var(--s-mute); overflow-wrap: anywhere; }
+.sites-msg:empty { display: none; }
+.sites-msg[data-kind="error"] { color: var(--s-bad); }
+.sites-msg[data-kind="ok"] { color: var(--s-ok); }
+
+/* ---------- empty, loading, error ---------- */
+.sites-loading { font-size: 12px; color: var(--s-mute); }
+.sites-empty {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 4px;
+  padding: 14px 12px; border-radius: 10px; background: var(--s-soft); text-align: left;
+}
+.sites-empty-title { font-weight: 600; font-size: 12.5px; }
+.sites-empty-body { color: var(--s-mute); font-size: 12px; }
+.sites-empty.error .sites-empty-title { color: var(--s-bad); }
+
+/* ---------- list ---------- */
+.sites-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.site {
+  display: flex; flex-direction: column; gap: 6px; min-width: 0;
+  padding: 10px 11px; border: 1px solid var(--s-line); border-radius: 10px; background: var(--s-card);
+}
+.site[aria-busy="true"] { opacity: .75; }
+.site-head { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.site-titles { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.site-name { font-weight: 600; font-size: 12.5px; overflow-wrap: anywhere; }
+.site-host { color: var(--s-mute); font-size: 11.5px; overflow-wrap: anywhere; }
+.site-badge {
+  flex: none; font-size: 10.5px; line-height: 1.5; padding: 1px 7px; border-radius: 999px;
+  background: var(--s-soft); color: var(--s-mute); border: 1px solid var(--s-line);
+}
+.site-badge.ok { color: var(--s-ok); border-color: color-mix(in srgb, var(--s-ok) 35%, transparent); }
+
+.site-body { display: flex; flex-direction: column; gap: 4px; }
+.site-scope { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 11.5px; color: var(--s-mute); }
+.site-scope code.site-grant {
+  flex: none; font: 11px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  padding: 1px 6px; border-radius: 5px; background: var(--s-soft); color: var(--s-ink); word-break: normal;
+}
+.site-scope-hosts { overflow-wrap: anywhere; }
+.site-switch { display: flex; align-items: center; gap: 10px; padding: 2px 0; cursor: pointer; }
+.site-switch-text { flex: 1; font-size: 12.5px; }
+.site-status { font-size: 11.5px; color: var(--s-mute); margin: 0; overflow-wrap: anywhere; }
+.site-note { font-size: 11.5px; color: var(--s-mute); }
+
+.site-actions, .site-edit-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.site-edit, .site-confirm { display: flex; flex-direction: column; gap: 6px; padding-top: 2px; }
+.site-confirm { padding: 8px; border-radius: 8px; background: color-mix(in srgb, var(--s-bad) 8%, transparent); }
+.site-confirm-text { font-size: 12px; overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: reduce) {
+  .sites * { transition: none !important; }
+}
+@media (forced-colors: active) {
+  .sites-btn, .sites-input, .site, .site-badge { border: 1px solid CanvasText; }
+}

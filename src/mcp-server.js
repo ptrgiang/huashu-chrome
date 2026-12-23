@@ -7,7 +7,8 @@
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { BridgeClient } from './lib/rpc.js';
+import * as rpc from './lib/rpc.js';
+const { BridgeClient } = rpc;
 import { resolveHost } from './lib/host.js';
 import { flatCount } from '../extension/script.js';
 import { getLearnings, saveLearnings, saveDraft, adoptDraft } from './lib/learnings.js';
@@ -578,6 +579,25 @@ function wrapUntrusted(body, meta = '') {
   );
 }
 
+// 预热：initialize 一完成就在后台把本地桥拉起来，让扩展在 agent 真正用到之前就连上。
+// 这里只确认「桥进程在」，不开 agent 连接——身份要等第一条工具调用时按宿主真名认领
+// （见 identify），profile 绑定也只在那之后补。从不写 stdout（那是 MCP 协议流），
+// 失败只在 stderr 说一句，不带底层错误文本；第一条工具调用会照常再试。
+// HUASHU_CHROME_BRIDGE_WARMUP=off 关掉（测试隔离用，见 test/isolated-home.js）。
+export function scheduleBridgeWarmup({
+  ensure = () => rpc.ensureLocalBridge({ timeoutMs: 8000 }),
+  env = process.env,
+  log = (line) => console.error(line),
+} = {}) {
+  if (/^(0|off|false|no)$/i.test(String(env.HUASHU_CHROME_BRIDGE_WARMUP ?? '').trim())) return null;
+  return Promise.resolve()
+    .then(() => ensure())
+    .then((info) => info || null, () => {
+      log('[huashu-chrome] local bridge warm-up failed; the first browser tool call will try again');
+      return null;
+    });
+}
+
 export async function startMcpServer({ client = 'unknown', profile = process.env.HUASHU_CHROME_PROFILE } = {}) {
   const bridge = new BridgeClient({ client });
   // 本会话要在哪个 Chrome profile 里干活。来源：--profile / HUASHU_CHROME_PROFILE
@@ -596,6 +616,10 @@ export async function startMcpServer({ client = 'unknown', profile = process.env
   );
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: TOOLS }));
+
+  // 通知回调里只登记一个不会 reject 的 promise，不 await——stdio 照常收发
+  let warmup = null;
+  server.oninitialized = () => { if (!warmup) warmup = scheduleBridgeWarmup(); };
 
   // 宿主身份：--client 只是兜底，真名以 initialize 里宿主自报的 clientInfo 为准
   // （见 src/lib/host.js）。握手一定先于第一条工具调用，所以在那时认一次就够。
@@ -625,7 +649,11 @@ export async function startMcpServer({ client = 'unknown', profile = process.env
       // 借登录给本机脚本的命令不是工具：cookie 不该经过 agent。桥那边也会拒，这里先挡住
       if (/^handoff_/.test(name)) throw Object.assign(new Error(`Unknown tool ${name}`), { code: 'UNKNOWN_TOOL' });
 
-      if (!bridge.ws) await bridge.connect();
+      if (!bridge.ws) {
+        // 预热还在路上就等它落地，免得两边同时去抢启动锁、各探一遍
+        if (warmup) await warmup;
+        await bridge.connect();
+      }
 
       if (name === 'profiles') {
         const data = await bridge.call('profiles', args.use != null ? { use: String(args.use) } : {});

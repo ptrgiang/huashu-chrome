@@ -24,7 +24,7 @@
     "message": "Reconnect"
   },
   "ui_panel_reconnect_hint": {
-    "message": "The extension is still running; only its connection to the local bridge dropped."
+    "message": "Reconnect only retries the link. It can't start a local bridge that isn't running."
   },
   "ui_panel_settings_heading": {
     "message": "Settings"
@@ -161,6 +161,30 @@
   "ui_panel_reconnect_connecting": {
     "message": "Connecting…"
   },
+  "ui_panel_pill_reconnecting": {
+    "message": "Reconnecting…"
+  },
+  "ui_panel_copy_command": {
+    "message": "Copy command: $1"
+  },
+  "ui_panel_cli_heartbeat_short": {
+    "message": "Last heartbeat $1."
+  },
+  "ui_panel_cli_start_after_reboot": {
+    "message": "Open your configured AI app to start it, or start the bridge from a terminal:"
+  },
+  "ui_panel_cmd_if_cli": {
+    "message": "If the huashu-chrome command is installed"
+  },
+  "ui_panel_cmd_in_fork": {
+    "message": "Or from this fork's folder"
+  },
+  "ui_panel_cli_first_install_fork": {
+    "message": "First install? In this fork's folder, run npm ci if dependencies are missing, then:"
+  },
+  "ui_panel_cli_update_fork": {
+    "message": "Local bridge v$1 doesn't match extension v$2. Reinstall it from this fork's folder, then restart your agent:"
+  },
   "ui_welcome_document_title": {
     "message": "huashu-chrome is ready"
   },
@@ -223,6 +247,18 @@
   },
   "ui_welcome_doctor_footer_after": {
     "message": " in a terminal to find where it is stuck."
+  },
+  "ui_welcome_step2_fork_before_node": {
+    "message": "Run it in your copy of this fork (run npm ci first if dependencies are missing). Needs "
+  },
+  "ui_welcome_connecting": {
+    "message": "Trying to connect…"
+  },
+  "ui_welcome_offline_title": {
+    "message": "Installed before? Open your configured AI app, or start the bridge from a terminal:"
+  },
+  "ui_welcome_offline_reload_note": {
+    "message": "Reloading the extension can't start the local bridge."
   },
   "overlay_ask_default_title": {
     "message": "huashu-chrome needs your help",
@@ -299,7 +335,7 @@
     "message": "Share login with local scripts"
   },
   "ui_panel_grant_hint": {
-    "message": "Scripts you run with huashu-chrome run --grant can use this profile’s login for this site. Cookie values never pass through the agent. Turning the last site off gives back cookie permission."
+    "message": "Paste a site URL and choose a name. Only supported sites can share a login with scripts run via huashu-chrome run --grant. Sharing starts off. Cookie values never reach the agent."
   },
   "ui_panel_grant_active": {
     "message": "On in this Chrome profile."
@@ -318,6 +354,126 @@
   },
   "ui_panel_grant_revokeError": {
     "message": "Sharing is off, but cookie permission could not be removed; check the extension’s permissions in Chrome."
+  },
+  "ui_panel_sites_add_heading": {
+    "message": "Add a site"
+  },
+  "ui_panel_sites_url_label": {
+    "message": "Site address"
+  },
+  "ui_panel_sites_url_placeholder": {
+    "message": "https://example.com"
+  },
+  "ui_panel_sites_name_label": {
+    "message": "Display name"
+  },
+  "ui_panel_sites_name_placeholder": {
+    "message": "e.g. Store admin"
+  },
+  "ui_panel_sites_add": {
+    "message": "Add site"
+  },
+  "ui_panel_sites_adding": {
+    "message": "Adding…"
+  },
+  "ui_panel_sites_added": {
+    "message": "Added “$1”."
+  },
+  "ui_panel_sites_list_label": {
+    "message": "Saved sites"
+  },
+  "ui_panel_sites_loading": {
+    "message": "Loading sites…"
+  },
+  "ui_panel_sites_load_error": {
+    "message": "Could not load your saved sites."
+  },
+  "ui_panel_sites_retry": {
+    "message": "Try again"
+  },
+  "ui_panel_sites_empty_title": {
+    "message": "No sites yet"
+  },
+  "ui_panel_sites_empty_body": {
+    "message": "This profile saves only the domain and display name."
+  },
+  "ui_panel_sites_supported": {
+    "message": "Can share"
+  },
+  "ui_panel_sites_browser_only": {
+    "message": "Browser only"
+  },
+  "ui_panel_sites_browser_only_hint": {
+    "message": "You can open this site in Chrome. Login sharing is unavailable."
+  },
+  "ui_panel_sites_scope": {
+    "message": "Shares the login for $1"
+  },
+  "ui_panel_sites_share_toggle": {
+    "message": "Share login with local scripts"
+  },
+  "ui_panel_sites_share_aria": {
+    "message": "Share login for $1 with local scripts"
+  },
+  "ui_panel_sites_open": {
+    "message": "Open"
+  },
+  "ui_panel_sites_open_aria": {
+    "message": "Open $1 in a new tab"
+  },
+  "ui_panel_sites_rename": {
+    "message": "Rename"
+  },
+  "ui_panel_sites_rename_aria": {
+    "message": "Rename $1"
+  },
+  "ui_panel_sites_rename_label": {
+    "message": "New name for $1"
+  },
+  "ui_panel_sites_save": {
+    "message": "Save"
+  },
+  "ui_panel_sites_cancel": {
+    "message": "Cancel"
+  },
+  "ui_panel_sites_renamed": {
+    "message": "Renamed to “$1”."
+  },
+  "ui_panel_sites_remove": {
+    "message": "Remove"
+  },
+  "ui_panel_sites_remove_aria": {
+    "message": "Remove $1"
+  },
+  "ui_panel_sites_remove_confirm": {
+    "message": "Remove “$1” from this profile’s list?"
+  },
+  "ui_panel_sites_remove_confirm_shared": {
+    "message": "Remove “$1”? Its login sharing turns off."
+  },
+  "ui_panel_sites_remove_yes": {
+    "message": "Remove"
+  },
+  "ui_panel_sites_removed": {
+    "message": "Removed “$1”."
+  },
+  "ui_panel_sites_err_invalidName": {
+    "message": "Enter a name of 1–80 characters, no hidden characters."
+  },
+  "ui_panel_sites_err_invalidUrl": {
+    "message": "Enter an HTTPS address, like https://example.com."
+  },
+  "ui_panel_sites_err_duplicate": {
+    "message": "This site is already in the list."
+  },
+  "ui_panel_sites_err_limit": {
+    "message": "You can save up to 64 sites. Remove one to add another."
+  },
+  "ui_panel_sites_err_revokeError": {
+    "message": "Removed, but cookie permission is still granted. Check the extension’s permissions in Chrome."
+  },
+  "ui_panel_sites_err_error": {
+    "message": "Could not save the change. Try again."
   },
   "ui_panel_profile_heading": {
     "message": "This Chrome profile"

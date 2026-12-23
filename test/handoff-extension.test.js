@@ -74,8 +74,8 @@ const code = (c) => (e) => e?.code === c;
 
 // ---------- grants ----------
 
-test('the fixed presets include Amazon and the social accounts and their URL checks are strict', () => {
-  assert.deepEqual(listGrants().map((g) => g.id), ['amazon-sc', 'threads', 'instagram', 'facebook', 'x']);
+test('the fixed presets include Amazon and MuseScore and their URL checks are strict', () => {
+  assert.deepEqual(listGrants().map((g) => g.id), ['amazon-sc', 'musescore', 'threads', 'instagram', 'facebook', 'x']);
   const g = getGrant('amazon-sc');
   assert.ok(grantUrl(g, SC));
   for (const bad of [
@@ -85,6 +85,14 @@ test('the fixed presets include Amazon and the social accounts and their URL che
   assert.equal(getGrant('AMAZON-SC'), null);
   assert.equal(getGrant('../x'), null);
   assert.ok(Object.isFrozen(g));
+  const muse = getGrant('musescore');
+  assert.ok(grantUrl(muse, 'https://musescore.com/sheetmusic?text=Fur+Elise'));
+  for (const bad of [
+    'http://musescore.com/', 'https://musescore.com:8443/',
+    'https://user:pw@musescore.com/', 'https://musescore.com.evil.com/',
+    'https://desktop.musescore.com/', 'https://sellercentral.amazon.com/',
+  ]) assert.equal(grantUrl(muse, bad), null, bad);
+  assert.deepEqual(muse.cookieDomains, ['musescore.com']);
   const social = {
     threads: ['https://www.threads.com/@someone', ['https://threads.com.evil.com/', 'http://www.threads.com/', 'https://www.instagram.com/']],
     instagram: ['https://www.instagram.com/reel/abc/', ['https://instagram.com.evil.com/', 'https://user:pw@www.instagram.com/', 'https://www.threads.com/']],
@@ -100,6 +108,29 @@ test('the fixed presets include Amazon and the social accounts and their URL che
 });
 
 // ---------- handoff_session ----------
+
+test('MuseScore handoff is separately enabled, encrypted, and excludes other cookie domains', async () => {
+  const r = await recipient();
+  const params = { grant: 'musescore', recipientPublicKey: r.publicJwk };
+  const tabs = [{ id: TAB, windowId: 3, incognito: false, status: 'complete', url: 'https://musescore.com/sheetmusic' }];
+  const disabled = fakeChrome({ tabs });
+  await assert.rejects(handoffSession(params, TAB, disabled.api, webcrypto), code('HANDOFF_GRANT_DISABLED'));
+  assert.equal(disabled.calls.cookieQueries.length, 0);
+  const { api, calls } = fakeChrome({
+    tabs, grants: { musescore: true },
+    cookies: [
+      { name: 'session', value: 'test-muse-secret', domain: '.musescore.com', path: '/', secure: true, httpOnly: true, session: true },
+      { name: 'desktop', value: 'excluded', domain: 'desktop.musescore.com', path: '/', secure: true, session: true },
+      { name: 'amazon', value: 'excluded', domain: '.amazon.com', path: '/', secure: true, session: true },
+    ],
+  });
+  const envelope = await handoffSession(params, TAB, api, webcrypto);
+  assert.doesNotMatch(JSON.stringify(envelope), /test-muse-secret/);
+  const payload = await open(envelope, r.pair.privateKey, 'musescore');
+  assert.deepEqual(payload.cookies.map((c) => c.name), ['session']);
+  assert.equal(calls.cookieQueries.length, 3);
+  assert.ok(calls.cookieQueries.every((q) => new URL(q.url).hostname === 'musescore.com'));
+});
 
 test('handoff_session returns only ciphertext, bound to its grant, with the narrow cookie projection', async () => {
   const r = await recipient();
@@ -199,7 +230,7 @@ test('handoff_status reports every grant with tab metadata and never reads cooki
   assert.equal(s.instanceId, 'inst-id');
   assert.equal(s.cookiePermission, true);
   assert.deepEqual(s.grants.map((g) => [g.id, g.enabled, g.ready, g.tabs.map((t) => t.tabId)]), [
-    ['amazon-sc', true, true, [TAB]],
+    ['amazon-sc', true, true, [TAB]], ['musescore', false, false, []],
     ['threads', false, false, []], ['instagram', false, false, []], ['facebook', false, false, []], ['x', false, false, []],
   ]);
   assert.deepEqual(s.grants[0].cookieDomains, ['amazon.com', 'sellercentral.amazon.com']);

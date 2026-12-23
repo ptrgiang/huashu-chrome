@@ -132,7 +132,12 @@ function launcher(client) {
 // 新用户照着 README 跑完发现什么都没写，第二条命令才是真的。备份照做，
 // 「绝不静默改配置」靠的是先备份再写、每一处都打印出来，不是靠让人跑两遍。
 // 想只看不写，用 --dry-run。
-export async function install({ yes = true, only = null, locale = resolveLocale() } = {}) {
+//
+// ensureBridge / openGuide 只给测试注入用：默认就是真的拉桥、真的开浏览器。
+export async function install({
+  yes = true, only = null, locale = resolveLocale(),
+  ensureBridge = defaultEnsureBridge, openGuide = openInBrowser,
+} = {}) {
   const language = resolveLocale({ lang: locale });
   const tr = createTranslator(installMessages, language);
   console.log(`\n${tr('terminalTitle')}\n`);
@@ -157,9 +162,15 @@ export async function install({ yes = true, only = null, locale = resolveLocale(
     console.log('    ' + JSON.stringify({ mcpServers: { 'huashu-chrome': launcher('custom') } }, null, 2).split('\n').join('\n    '));
     console.log('');
     printExtensionStep(tr);
+    // --dry-run 承诺「只看不写」：不拉桥、不弹浏览器
+    if (!yes) {
+      console.log(`\n${tr('dryRun')}\n`);
+      return;
+    }
+    await warmUpBridge({ tr, ensure: ensureBridge });
     const g = writeGuide([], language);
     console.log(`  ${tr('guidePath', { file: g })}`);
-    openInBrowser(g);
+    openGuide(g);
     return;
   }
 
@@ -202,14 +213,54 @@ export async function install({ yes = true, only = null, locale = resolveLocale(
     if (ok) console.log(`\n${tr('configuredCount', { count: ok })}`);
   }
 
+  if (!yes) {
+    // 全都配好了的 --dry-run 也走到这里：同样只看不写，不拉桥、不开引导页
+    console.log(`\n${tr('dryRun')}\n`);
+    printExtensionStep(tr);
+    return;
+  }
+
   printExtensionStep(tr);
+  // 引导页打开之前先把桥拉起来：用户照着页面装完扩展，扩展第一次连就能连上，
+  // 不必等某个 agent 第一次调用工具才有桥——那时灰点已经让人以为装坏了。
+  await warmUpBridge({ tr, ensure: ensureBridge });
   const guide = writeGuide(rows, language);
   console.log(`  ${tr('guideOpened', { file: guide })}`);
-  openInBrowser(guide);
+  openGuide(guide);
   console.log(`\n${tr('doctorHint')}`);
   // 现在多数用户是让 agent 代装的，从不路过仓库页。这一行是写给读 stdout 的 agent 的：
   // 请它转达、由人决定——绝不让 agent 替用户点，那是刷 star。
   console.log(`\n${tr('starAsk', { url: REPO })}\n`);
+}
+
+// ---------- 预热本地桥 ----------
+
+/** HUASHU_CHROME_BRIDGE_WARMUP=off|0|false|no 关掉 install / MCP 的自动预热（测试用）。 */
+export function bridgeWarmupDisabled(env = process.env) {
+  return /^(0|off|false|no)$/i.test(String(env.HUASHU_CHROME_BRIDGE_WARMUP ?? '').trim());
+}
+
+async function defaultEnsureBridge() {
+  const { ensureLocalBridge } = await import('./lib/rpc.js');
+  return ensureLocalBridge({ timeoutMs: 8000 });
+}
+
+// 只报结果，不转述底层错误：错误文本可能来自日志、端口上的别的进程或系统，
+// 原样打印既帮不上忙，也不该进 agent 读的 stdout。只透出形如 EADDRINUSE 的错误码。
+export async function warmUpBridge({ tr, ensure = defaultEnsureBridge, log = console.log, env = process.env } = {}) {
+  if (bridgeWarmupDisabled(env)) return null;
+  log(`\n${tr('bridgeHeading')}`);
+  try {
+    const info = await ensure();
+    const port = Number(info?.port);
+    log(`  ${tr('bridgeReady', { port: Number.isInteger(port) && port > 0 ? port : '?' })}`);
+    return info || null;
+  } catch (e) {
+    const code = typeof e?.code === 'string' && /^[A-Z][A-Z0-9_]{1,40}$/.test(e.code) ? ` (${e.code})` : '';
+    log(`  ${tr('bridgeUnavailable', { code })}`);
+    log(`  ${tr('bridgeUnavailableHint')}`);
+    return null;
+  }
 }
 
 function printExtensionStep(t) {

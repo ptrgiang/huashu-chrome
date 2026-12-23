@@ -14,3 +14,8 @@ if (!process.env.HUASHU_CHROME_HOME) {
   // 谁建的谁删：继承了变量的子进程不会走到这里
   process.on('exit', () => { try { fs.rmSync(dir, { recursive: true, force: true }); } catch { /* 删不掉就留着 */ } });
 }
+
+// install / MCP initialize 会在后台预热本地桥（见 src/install.js、src/mcp-server.js）。
+// 测试里的 MCP 子进程只想拿工具表，不该顺手拉起一个真桥去抢固定端口。
+// 要测预热本身的测试自己注入 ensure，或显式把它设回 on。
+if (process.env.HUASHU_CHROME_BRIDGE_WARMUP === undefined) process.env.HUASHU_CHROME_BRIDGE_WARMUP = 'off';

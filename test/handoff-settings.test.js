@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mountGrantSettings } from '../extension/handoff/settings.js';
 import { GRANTS_KEY } from '../extension/handoff/grants.js';
+import * as sites from '../extension/handoff/sites.js';
 
 const GRANT = 'amazon-sc';
 const flush = async () => {
@@ -463,4 +464,385 @@ test('turning a grant off keeps other keys in the map, and unknown ids do not ke
 
 test('mounting a switch for an unknown grant fails loudly', () => {
   assert.throws(() => mountGrantSettings({ grantId: 'nope', chromeApi: {}, status: element(), message: String }), /unknown grant/);
+});
+
+const SITE_ERROR_CODES = new Set(['invalidName', 'invalidUrl', 'duplicate', 'limit', 'revokeError', 'error']);
+
+function fakeChrome({ stored = {}, granted = false, requestResult = true, removeResult = true, removeError } = {}) {
+  const state = structuredClone(stored);
+  const calls = [];
+  let hasCookies = granted;
+  const onChanged = eventSource();
+  const pick = (keys) => {
+    if (keys == null) return structuredClone(state);
+    const defaults = keys && typeof keys === 'object' && !Array.isArray(keys) ? keys : {};
+    const list = typeof keys === 'string' ? [keys] : Array.isArray(keys) ? keys : Object.keys(keys);
+    const out = {};
+    for (const key of list) {
+      if (Object.hasOwn(state, key)) out[key] = structuredClone(state[key]);
+      else if (Object.hasOwn(defaults, key)) out[key] = structuredClone(defaults[key]);
+    }
+    return out;
+  };
+  const chromeApi = {
+    storage: {
+      local: {
+        async get(keys) {
+          calls.push(['get', keys]);
+          return pick(keys);
+        },
+        async set(update) {
+          calls.push(['set', structuredClone(update)]);
+          const changes = {};
+          for (const [key, value] of Object.entries(update)) {
+            changes[key] = { oldValue: structuredClone(state[key]), newValue: structuredClone(value) };
+            state[key] = structuredClone(value);
+          }
+          onChanged.fire(changes, 'local');
+        },
+        async remove(keys) {
+          calls.push(['storageRemove', keys]);
+          for (const key of [].concat(keys)) delete state[key];
+        },
+      },
+      onChanged,
+    },
+    permissions: {
+      onAdded: eventSource(),
+      onRemoved: eventSource(),
+      async contains(details) {
+        calls.push(['contains', details]);
+        return hasCookies;
+      },
+      async request(details) {
+        calls.push(['request', details]);
+        if (requestResult) hasCookies = true;
+        return requestResult;
+      },
+      async remove(details) {
+        calls.push(['remove', details]);
+        if (removeError) throw removeError;
+        if (removeResult) hasCookies = false;
+        return removeResult;
+      },
+    },
+  };
+  return {
+    chromeApi,
+    calls,
+    state,
+    get granted() { return hasCookies; },
+    count(type) { return calls.filter(([t]) => t === type).length; },
+  };
+}
+
+const byHost = (list) => [...list].sort((a, b) => a.host.localeCompare(b.host));
+
+async function siteError(promise) {
+  try {
+    await promise;
+  } catch (error) {
+    assert.ok(SITE_ERROR_CODES.has(error?.code), `unexpected error code ${error?.code}: ${error?.message}`);
+    return error.code;
+  }
+  assert.fail('expected the site operation to reject');
+}
+
+function grantsOn(fake) {
+  const map = fake.state[GRANTS_KEY];
+  return map && typeof map === 'object' ? Object.keys(map).filter((id) => map[id] === true) : [];
+}
+
+test('site list key is the documented storage key', () => {
+  assert.equal(sites.SITES_KEY, 'hcHandoffSites');
+});
+
+test('an empty profile has no sites, and false grant defaults never appear as sites', async () => {
+  assert.deepEqual(await sites.readSites(fakeChrome().chromeApi), []);
+  const allOff = fakeChrome({ stored: { [GRANTS_KEY]: { 'amazon-sc': false, instagram: false, x: false } } });
+  assert.deepEqual(await sites.readSites(allOff.chromeApi), []);
+  assert.equal(allOff.count('set'), 0, 'reading never writes');
+  assert.equal(allOff.count('request') + allOff.count('remove'), 0, 'reading never touches permissions');
+});
+
+test('legacy enabled grants stay listed with their preset label and first host', async () => {
+  const fake = fakeChrome({
+    stored: { [GRANTS_KEY]: { 'amazon-sc': true, facebook: true, x: false, 'retired-grant': true } },
+    granted: true,
+  });
+  assert.deepEqual(byHost(await sites.readSites(fake.chromeApi)), [
+    { host: 'sellercentral.amazon.com', label: 'Amazon Seller Central', url: 'https://sellercentral.amazon.com/', grantId: 'amazon-sc' },
+    { host: 'www.facebook.com', label: 'Facebook and Meta Business Suite', url: 'https://www.facebook.com/', grantId: 'facebook' },
+  ]);
+  assert.deepEqual(fake.state[GRANTS_KEY], { 'amazon-sc': true, facebook: true, x: false, 'retired-grant': true },
+    'legacy opt-ins are preserved untouched');
+  assert.equal(fake.granted, true);
+});
+
+test('adding a site persists only its HTTPS origin, trimmed label, and stays disabled', async () => {
+  const fake = fakeChrome();
+  await sites.addSite(fake.chromeApi, {
+    label: '  My Shop  ',
+    url: 'https://Shop.Example.com/orders/123?token=s3cr3t-value#frag-part',
+  });
+  const list = await sites.readSites(fake.chromeApi);
+  assert.deepEqual(list, [
+    { host: 'shop.example.com', label: 'My Shop', url: 'https://shop.example.com/', grantId: null },
+  ]);
+
+  const raw = JSON.stringify(fake.state);
+  for (const leaked of ['orders', '123', 'token', 's3cr3t-value', 'frag-part', 'Shop.Example']) {
+    assert.equal(raw.includes(leaked), false, `stored state must not contain "${leaked}"`);
+  }
+  assert.ok(Object.hasOwn(fake.state, sites.SITES_KEY), 'the list is stored under SITES_KEY');
+
+  // A fresh reader of the same profile storage sees the same list: it is persisted, not cached in memory.
+  const reopened = fakeChrome({ stored: fake.state });
+  assert.deepEqual(await sites.readSites(reopened.chromeApi), list);
+
+  assert.equal(fake.count('request'), 0, 'adding never asks for cookie permission');
+  assert.deepEqual(grantsOn(fake), [], 'adding never enables a grant');
+});
+
+test('supported sites map to the exact preset grant; other websites are browser-only', async () => {
+  const fake = fakeChrome();
+  await sites.addSite(fake.chromeApi, { label: 'Insta', url: 'https://www.instagram.com/someone/?hl=en' });
+  await sites.addSite(fake.chromeApi, { label: 'Business', url: 'https://business.facebook.com/latest/home' });
+  await sites.addSite(fake.chromeApi, { label: 'Blog', url: 'https://example.org/' });
+  await sites.addSite(fake.chromeApi, { label: 'Look-alike', url: 'https://evil.x.com/home' });
+  await sites.addSite(fake.chromeApi, { label: 'Suffix trick', url: 'https://x.com.evil.test/' });
+
+  assert.deepEqual(byHost(await sites.readSites(fake.chromeApi)), byHost([
+    { host: 'www.instagram.com', label: 'Insta', url: 'https://www.instagram.com/', grantId: 'instagram' },
+    { host: 'business.facebook.com', label: 'Business', url: 'https://business.facebook.com/', grantId: 'facebook' },
+    { host: 'example.org', label: 'Blog', url: 'https://example.org/', grantId: null },
+    { host: 'evil.x.com', label: 'Look-alike', url: 'https://evil.x.com/', grantId: null },
+    { host: 'x.com.evil.test', label: 'Suffix trick', url: 'https://x.com.evil.test/', grantId: null },
+  ]));
+  assert.equal(fake.count('request'), 0);
+  assert.deepEqual(grantsOn(fake), [], 'new sites, supported or not, start disabled');
+
+  // Removing a browser-only site never asks for a permission or enables a grant either.
+  await sites.removeSite(fake.chromeApi, 'example.org');
+  assert.equal(fake.count('request'), 0);
+  assert.deepEqual(grantsOn(fake), []);
+  assert.equal((await sites.readSites(fake.chromeApi)).some((s) => s.host === 'example.org'), false);
+});
+
+test('display names are trimmed, 1..80 Unicode characters, and free of controls and bidi marks', async (t) => {
+  await t.test('accepts boundary lengths and non-ASCII', async () => {
+    const fake = fakeChrome();
+    await sites.addSite(fake.chromeApi, { label: 'A', url: 'https://one.example.com/' });
+    await sites.addSite(fake.chromeApi, { label: '界'.repeat(80), url: 'https://two.example.com/' });
+    await sites.addSite(fake.chromeApi, { label: '😀'.repeat(80), url: 'https://three.example.com/' });
+    await sites.addSite(fake.chromeApi, { label: `  ${'b'.repeat(80)}  `, url: 'https://four.example.com/' });
+    const labels = Object.fromEntries((await sites.readSites(fake.chromeApi)).map((s) => [s.host, s.label]));
+    assert.deepEqual(labels, {
+      'one.example.com': 'A',
+      'two.example.com': '界'.repeat(80),
+      'three.example.com': '😀'.repeat(80),
+      'four.example.com': 'b'.repeat(80),
+    });
+  });
+
+  await t.test('rejects empty, too long, controls and bidi overrides without writing', async () => {
+    const bad = [
+      '', '   ', '\t\n', 'x'.repeat(81), '界'.repeat(81),
+      'a\u0000b', 'line\nbreak', 'tab\there', 'del\u007f', 'c1\u0085x',
+      '\u202Eevil', 'iso\u2066late\u2069', 'mark\u200Fx', 'lre\u202Ax',
+      undefined, null, 42, ['x'],
+    ];
+    for (const label of bad) {
+      const fake = fakeChrome();
+      assert.equal(await siteError(sites.addSite(fake.chromeApi, { label, url: 'https://ok.example.com/' })), 'invalidName',
+        `label ${JSON.stringify(label)}`);
+      assert.equal(fake.count('set'), 0, `nothing written for ${JSON.stringify(label)}`);
+      assert.deepEqual(await sites.readSites(fake.chromeApi), []);
+    }
+  });
+});
+
+test('only valid HTTPS website URLs are accepted', async () => {
+  const bad = [
+    '', 'not a url', 'http://example.com/', 'ftp://example.com/', 'javascript:alert(1)',
+    'data:text/html,hi', 'file:///etc/passwd', 'chrome://settings', 'https://', 'https://user:pass@example.com/',
+    'https://example.com:8443/', 'https://127.0.0.1/', 'https://*.example.com/', 'https://localhost/',
+    undefined, null, 7,
+  ];
+  for (const url of bad) {
+    const fake = fakeChrome();
+    assert.equal(await siteError(sites.addSite(fake.chromeApi, { label: 'Site', url })), 'invalidUrl', `url ${JSON.stringify(url)}`);
+    assert.equal(fake.count('set'), 0);
+    assert.deepEqual(await sites.readSites(fake.chromeApi), []);
+  }
+});
+
+test('duplicates by hostname or by grant are rejected', async () => {
+  const fake = fakeChrome();
+  await sites.addSite(fake.chromeApi, { label: 'Shop', url: 'https://shop.example.com/a' });
+  await sites.addSite(fake.chromeApi, { label: 'Facebook', url: 'https://www.facebook.com/' });
+  const before = await sites.readSites(fake.chromeApi);
+
+  assert.equal(await siteError(sites.addSite(fake.chromeApi, { label: 'Again', url: 'https://SHOP.example.com/other?q=1' })), 'duplicate');
+  assert.equal(await siteError(sites.addSite(fake.chromeApi, { label: 'Suite', url: 'https://business.facebook.com/' })), 'duplicate',
+    'a second host of the same preset is the same grant');
+  assert.deepEqual(await sites.readSites(fake.chromeApi), before);
+
+  // A legacy enabled grant already occupies its grant.
+  const legacy = fakeChrome({ stored: { [GRANTS_KEY]: { instagram: true } }, granted: true });
+  assert.equal(await siteError(sites.addSite(legacy.chromeApi, { label: 'IG', url: 'https://www.instagram.com/' })), 'duplicate');
+  assert.deepEqual(legacy.state[GRANTS_KEY], { instagram: true });
+});
+
+test('the list has a size limit, and removing a site frees a slot', async () => {
+  const fake = fakeChrome();
+  let added = 0;
+  let code;
+  for (; added < 1000; added++) {
+    try {
+      await sites.addSite(fake.chromeApi, { label: `Site ${added}`, url: `https://site${added}.example.com/` });
+    } catch (error) {
+      code = error?.code;
+      break;
+    }
+  }
+  assert.equal(code, 'limit', `expected a limit error before 1000 sites (added ${added})`);
+  assert.ok(added >= 1);
+  assert.equal((await sites.readSites(fake.chromeApi)).length, added);
+  await sites.removeSite(fake.chromeApi, 'site0.example.com');
+  await sites.addSite(fake.chromeApi, { label: 'Replacement', url: 'https://replacement.example.com/' });
+  assert.equal((await sites.readSites(fake.chromeApi)).length, added);
+});
+
+test('rename changes only the label and validates it', async () => {
+  const fake = fakeChrome();
+  await sites.addSite(fake.chromeApi, { label: 'Old', url: 'https://x.com/home' });
+  await sites.renameSite(fake.chromeApi, 'x.com', '  New name  ');
+  assert.deepEqual(await sites.readSites(fake.chromeApi), [
+    { host: 'x.com', label: 'New name', url: 'https://x.com/', grantId: 'x' },
+  ]);
+  const writes = fake.count('set');
+  assert.equal(await siteError(sites.renameSite(fake.chromeApi, 'x.com', '\u202Eeman')), 'invalidName');
+  assert.equal(await siteError(sites.renameSite(fake.chromeApi, 'x.com', '')), 'invalidName');
+  assert.equal(fake.count('set'), writes, 'a rejected rename writes nothing');
+  assert.equal((await sites.readSites(fake.chromeApi))[0].label, 'New name');
+  assert.equal(fake.count('request'), 0);
+  assert.deepEqual(grantsOn(fake), []);
+});
+
+test('each Chrome profile keeps its own list', async () => {
+  const work = fakeChrome();
+  const personal = fakeChrome({ stored: { [GRANTS_KEY]: { x: true } }, granted: true });
+  await sites.addSite(work.chromeApi, { label: 'Work shop', url: 'https://shop.example.com/' });
+  await sites.addSite(personal.chromeApi, { label: 'Shop too', url: 'https://shop.example.com/' });
+
+  assert.deepEqual(await sites.readSites(work.chromeApi), [
+    { host: 'shop.example.com', label: 'Work shop', url: 'https://shop.example.com/', grantId: null },
+  ]);
+  assert.deepEqual(byHost(await sites.readSites(personal.chromeApi)), [
+    { host: 'shop.example.com', label: 'Shop too', url: 'https://shop.example.com/', grantId: null },
+    { host: 'x.com', label: 'X', url: 'https://x.com/', grantId: 'x' },
+  ]);
+  await sites.removeSite(work.chromeApi, 'shop.example.com');
+  assert.deepEqual(await sites.readSites(work.chromeApi), []);
+  assert.equal((await sites.readSites(personal.chromeApi)).length, 2);
+  assert.deepEqual(personal.state[GRANTS_KEY], { x: true });
+  assert.equal(work.state[GRANTS_KEY]?.x, undefined, 'one profile never inherits another profile grant');
+});
+
+test('removing sites disables their grant and releases cookie permission with the last one', async () => {
+  const fake = fakeChrome({ stored: { [GRANTS_KEY]: { instagram: true, x: true, musescore: false } }, granted: true });
+  await sites.addSite(fake.chromeApi, { label: 'Shop', url: 'https://shop.example.com/' });
+
+  await sites.removeSite(fake.chromeApi, 'www.instagram.com');
+  assert.equal(fake.state[GRANTS_KEY].instagram, false);
+  assert.equal(fake.state[GRANTS_KEY].x, true);
+  assert.equal(fake.count('remove'), 0, 'another enabled grant still needs the permission');
+  assert.equal(fake.granted, true);
+
+  await sites.removeSite(fake.chromeApi, 'x.com');
+  assert.equal(fake.state[GRANTS_KEY].x, false);
+  assert.deepEqual(fake.calls.filter(([type]) => type === 'remove').map(([, details]) => details), [{ permissions: ['cookies'] }]);
+  assert.equal(fake.granted, false);
+  assert.deepEqual(grantsOn(fake), []);
+  assert.deepEqual(await sites.readSites(fake.chromeApi), [
+    { host: 'shop.example.com', label: 'Shop', url: 'https://shop.example.com/', grantId: null },
+  ]);
+  assert.equal(fake.count('request'), 0);
+});
+
+test('a failed permission release reports revokeError but keeps the grant off', async () => {
+  for (const options of [{ removeError: new Error('boom') }, { removeResult: false }]) {
+    const fake = fakeChrome({ stored: { [GRANTS_KEY]: { instagram: true } }, granted: true, ...options });
+    assert.equal(await siteError(sites.removeSite(fake.chromeApi, 'www.instagram.com')), 'revokeError', JSON.stringify(Object.keys(options)));
+    assert.equal(fake.state[GRANTS_KEY].instagram, false, 'opt-out is persisted before the permission is released');
+    assert.deepEqual(grantsOn(fake), []);
+  }
+});
+
+test('a switch bound to a site host cannot enable after that site is removed', async () => {
+  const fake = fakeChrome({ requestResult: true });
+  await sites.addSite(fake.chromeApi, { label: 'IG', url: 'https://www.instagram.com/' });
+  const ui = { enable: element(), disable: element(), status: element() };
+  const controller = mountGrantSettings({
+    grantId: 'instagram',
+    siteHost: 'www.instagram.com',
+    chromeApi: fake.chromeApi,
+    lockManager: null,
+    ...ui,
+    message: (key) => `message:${key}`,
+  });
+  await flush();
+
+  await ui.enable.fire('click');
+  await flush();
+  assert.equal(fake.state[GRANTS_KEY]?.instagram, true, 'enable works while the site is listed');
+
+  await sites.removeSite(fake.chromeApi, 'www.instagram.com');
+  assert.equal(fake.state[GRANTS_KEY].instagram, false);
+
+  // The view still shows the old row; a click on it must not bring the grant back.
+  await ui.enable.fire('click');
+  await flush();
+  assert.notEqual(fake.state[GRANTS_KEY]?.instagram, true, 'a stale switch never re-enables a removed site');
+  assert.deepEqual(grantsOn(fake), []);
+  controller.dispose();
+});
+
+test('a legacy active site stays listed after its switch is turned off', async () => {
+  const fake = fakeChrome({ stored: { [GRANTS_KEY]: { instagram: true } }, granted: true });
+  const legacy = { host: 'www.instagram.com', label: 'Instagram', url: 'https://www.instagram.com/', grantId: 'instagram' };
+  assert.deepEqual(await sites.readSites(fake.chromeApi), [legacy]);
+  assert.equal(Object.hasOwn(fake.state, sites.SITES_KEY), false, 'listed only because the grant is on');
+
+  const ui = { toggle: element(), status: element() };
+  const controller = mountGrantSettings({
+    grantId: 'instagram',
+    siteHost: 'www.instagram.com',
+    chromeApi: fake.chromeApi,
+    lockManager: null,
+    ...ui,
+    message: (key) => `message:${key}`,
+  });
+  await flush();
+  assert.equal(ui.toggle.checked, true);
+
+  ui.toggle.checked = false;
+  await ui.toggle.fire('change');
+  await flush();
+
+  assert.equal(fake.state[GRANTS_KEY].instagram, false);
+  assert.equal(fake.granted, false, 'the last grant off releases the cookie permission');
+  assert.deepEqual(await sites.readSites(fake.chromeApi), [legacy], 'the site is saved, not dropped, when turned off');
+  assert.ok(Object.hasOwn(fake.state, sites.SITES_KEY));
+  assert.equal(ui.toggle.checked, false);
+  assert.equal(ui.toggle.disabled, false, 'the switch stays usable so it can be turned back on');
+  assert.equal(ui.status.textContent, 'message:inactive');
+
+  ui.toggle.checked = true;
+  await ui.toggle.fire('change');
+  await flush();
+  assert.equal(fake.state[GRANTS_KEY].instagram, true);
+  assert.deepEqual(await sites.readSites(fake.chromeApi), [legacy]);
+  controller.dispose();
 });

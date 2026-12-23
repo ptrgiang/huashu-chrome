@@ -4,9 +4,18 @@
 // Turning a grant on asks Chrome for the optional `cookies` permission.
 // Turning the last enabled grant off gives that permission back, so a profile
 // with no grants enabled is back to holding no cookie access at all.
+//
+// A row for a saved site passes siteHost (one of the grant's own hosts). The
+// switch then also follows the site list (sites.js): once the site is removed,
+// in this view or another, the switch locks and a stale click cannot turn the
+// grant back on. Turning off a grant that was only listed because it was on
+// saves it to the list first, so it stays visible and can be turned on again.
 import { GRANTS_KEY, getGrant } from './grants.js';
+import {
+  HANDOFF_LOCK, SITES_KEY, anyGrantOn, serializeSites, siteListed, sitesFrom,
+} from './sites.js';
 
-const LOCK = 'hc-handoff-grants';
+const LOCK = HANDOFF_LOCK;
 
 const readMap = (stored) => {
   const v = stored?.[GRANTS_KEY];
@@ -15,10 +24,17 @@ const readMap = (stored) => {
 const othersOn = (map, id) => Object.entries(map).some(([k, v]) => k !== id && v === true && getGrant(k));
 
 export function mountGrantSettings({
-  grantId, chromeApi = chrome, lockManager = globalThis.navigator?.locks,
+  grantId, siteHost, chromeApi = chrome, lockManager = globalThis.navigator?.locks,
   toggle, enable, disable, status, message,
 }) {
-  if (!getGrant(grantId)) throw new Error(`unknown grant ${grantId}`);
+  const grant = getGrant(grantId);
+  if (!grant) throw new Error(`unknown grant ${grantId}`);
+  if (siteHost !== undefined && (typeof siteHost !== 'string' || !grant.hosts.includes(siteHost))) {
+    throw new Error(`host ${siteHost} is not part of grant ${grantId}`);
+  }
+  const forSite = siteHost !== undefined;
+  const storageKeys = forSite ? [GRANTS_KEY, SITES_KEY] : GRANTS_KEY;
+  const listed = (stored) => !forSite || siteListed(sitesFrom(stored), siteHost, grantId);
   let busy = false;
   let disposed = false;
   let revision = 0;
@@ -34,11 +50,18 @@ export function mountGrantSettings({
     const current = ++revision;
     try {
       const [stored, granted] = await Promise.all([
-        chromeApi.storage.local.get(GRANTS_KEY),
+        chromeApi.storage.local.get(storageKeys),
         chromeApi.permissions.contains({ permissions: ['cookies'] }),
       ]);
       if (disposed || current !== revision) return;
       const map = readMap(stored);
+      if (!listed(stored)) {
+        // The site was removed: nothing left for this switch to control.
+        lock();
+        if (toggle) toggle.checked = false;
+        status.textContent = message('inactive');
+        return;
+      }
       const on = map[grantId] === true;
       const active = on && granted;
       if (toggle) { toggle.checked = active; toggle.disabled = busy; }
@@ -70,11 +93,24 @@ export function mountGrantSettings({
       }
     }
     const write = async (value) => {
-      const map = readMap(await chromeApi.storage.local.get(GRANTS_KEY));
+      const stored = await chromeApi.storage.local.get(storageKeys);
+      const map = readMap(stored);
       map[grantId] = value;
-      await chromeApi.storage.local.set({ [GRANTS_KEY]: map });
+      const update = { [GRANTS_KEY]: map };
+      if (forSite && !value) {
+        // A grant switched on before the site list existed is listed only while
+        // it is on; save the list in the same write so it stays visible off.
+        const sites = sitesFrom(stored);
+        const saved = sitesFrom({ [SITES_KEY]: stored?.[SITES_KEY] });
+        if (siteListed(sites, siteHost, grantId) && !siteListed(saved, siteHost, grantId)) {
+          update[SITES_KEY] = serializeSites(sites);
+        }
+      }
+      await chromeApi.storage.local.set(update);
       return map;
     };
+    // Under the lock: a switch for a removed site must not turn the grant on.
+    const stillListed = async () => !forSite || listed(await chromeApi.storage.local.get(storageKeys));
     return (async () => {
       let notice;
       let stopped = false;
@@ -84,6 +120,16 @@ export function mountGrantSettings({
             if (wanted) {
               const permission = await permissionRequest;
               if (permission.failed) throw new Error('permission request failed');
+              if (!(await stillListed())) {
+                notice = 'error';
+                // The gesture may have just granted cookies; give them back if nothing uses them.
+                const map = readMap(await chromeApi.storage.local.get(GRANTS_KEY));
+                if (permission.granted === true && !anyGrantOn(map)) {
+                  stopped = true;
+                  await chromeApi.permissions.remove({ permissions: ['cookies'] });
+                }
+                return;
+              }
               // Another view may have revoked it while this one waited for the lock.
               const granted = permission.granted === true
                 && await chromeApi.permissions.contains({ permissions: ['cookies'] });
@@ -121,7 +167,8 @@ export function mountGrantSettings({
   const onEnable = () => change(true);
   const onDisable = () => change(false);
   const onStorage = (changes, area) => {
-    if (!busy && area === 'local' && Object.hasOwn(changes, GRANTS_KEY)) void refresh();
+    if (!busy && area === 'local'
+        && (Object.hasOwn(changes, GRANTS_KEY) || (forSite && Object.hasOwn(changes, SITES_KEY)))) void refresh();
   };
   const onPermission = (permissions) => {
     if (!busy && permissions.permissions?.includes('cookies')) void refresh();

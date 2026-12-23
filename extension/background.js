@@ -80,11 +80,15 @@ async function ensureOffscreen() {
 }
 
 async function toBridge(msg) {
-  if (await ensureOffscreen()) {
+  const offscreenOk = await ensureOffscreen();
+  if (offscreenOk) {
     const r = await chrome.runtime.sendMessage({ __hcBridge: 'out', msg }).catch(() => null);
     if (r?.sent) return;
   }
-  if (directSend(msg)) return;   // offscreen 没建起来，或者它手上那条 socket 断了
+  // offscreen 没建起来，或者它手上那条 socket 断了。只有 offscreen 建不起来时
+  // 才顺手拉起兜底腿：它在、只是暂时断着的话，它自己的重试（≤4 秒）会连回去，
+  // SW 这边再去抢只会让桥看到同一个实例的两条连接互相顶替。
+  if (directSend(msg, offscreenOk)) return;
   await stash(msg);              // 两条腿都不通：先存着，连上再补发
 }
 
@@ -130,7 +134,7 @@ async function connected() {
 // offscreen 建不起来的原因。以前只有一盏灯，用户分不清是扩展断了、桥没起、
 // 还是终端根本没在跑。
 async function connState() {
-  if (directWs?.readyState === 1 && Date.now() - directLastRx <= DIRECT_DEAD_MS) {
+  if (directFresh()) {
     return { connected: true, lastRx: directLastRx, bridge: directBridgeVersion, leg: 'direct' };
   }
   const r = await chrome.runtime.sendMessage({ __hcBridge: 'status' }).catch(() => null);
@@ -163,6 +167,18 @@ let directTimer = null;
 let directLastRx = 0;
 let directLastTick = 0;
 let directBridgeVersion = '';
+let directing = null;        // 兜底腿的单飞：同一时刻只有一轮在探，别开出一堆互相顶替的 socket
+let directBackoff = 0;       // 失败后的退避（封顶 4 秒，同 offscreen），挡住「每条回执都触发一轮探测」
+let directNextAt = 0;
+let directRetry = null;
+let offscreenUps = 0;        // 收到过几次 offscreen 的 'up'——兜底腿据此知道「探的途中对面已经连上了」
+const DIRECT_PROBE_MS = 1500;
+const DIRECT_MAX_BACKOFF = 4000;
+const DIRECT_GATE_MS = 1000;
+const DIRECT_UNGATED_EVERY = 60000;
+let directFetchWorks = false;     // 同 offscreen：探门拿到过 HTTP 回应，才算可信
+let directLastUngated = Date.now();
+const directFresh = () => directWs?.readyState === 1 && Date.now() - directLastRx <= DIRECT_DEAD_MS;
 
 // 这个 Chrome 实例的身份证。
 //
@@ -249,11 +265,28 @@ async function profileInfo() {
 // 桥路由命令时要让着有窗口的那个——UA 是唯一稳定的判据。
 const isHeadless = () => /HeadlessChrome/.test(navigator.userAgent);
 
-// 发出去了回 true；没连着回 false 并顺手发起重连——调用方据此决定要不要存发件箱
-function directSend(msg) {
+// 发出去了回 true；没连着回 false——调用方据此决定要不要存发件箱。
+// 只有 offscreen 建不起来时才顺手发起兜底重连（受退避限制）。
+function directSend(msg, offscreenOk = true) {
   if (directWs?.readyState === 1) { directWs.send(JSON.stringify(msg)); return true; }
-  directConnect();
+  if (!offscreenOk) void directConnect();
   return false;
+}
+
+// 主动关掉兜底腿：先摘处理器再关，不然它的 onclose 会把角标改成「断了」——
+// 而关它的原因恰恰是 offscreen 那条已经连上了（以前的假灰灯就是这么来的）。
+function closeDirect() {
+  stopDirectPing();
+  const sock = directWs;
+  directWs = null;
+  if (!sock) return;
+  sock.onopen = sock.onmessage = sock.onerror = sock.onclose = null;
+  try { sock.close(); } catch { /* 已经废了 */ }
+}
+
+// 角标看两条腿的实际状态，不看「刚才是哪条腿在报」
+async function refreshBadge() {
+  setBadge((await connState().catch(() => ({ connected: false }))).connected);
 }
 
 // 判据是「连上了没有」，不是「offscreen 文档在不在」。
@@ -264,51 +297,173 @@ function directSend(msg) {
 // 谁都没在干活，而扩展看起来一切正常。
 //
 // 交接改成显式的：offscreen 一旦真的连上会发 'up'，SW 收到就把自己这条关掉。
-async function directConnect() {
-  if (directWs && directWs.readyState <= 1) return;
+//
+// 单飞 + 五个端口并行、第一个 welcome 当场收下（同 offscreen）。以前是逐个端口
+// 串行等 1.5 秒，而且并发调用各跑各的——alarm、popup、回执各起一轮，
+// 最后开出好几条同实例的 socket 在桥上互相顶替。
+// force：启动 / 安装 / alarm / 手动重连，不受退避限制。
+function directConnect(force = false, manual = false) {
+  if (directFresh()) return Promise.resolve(true);
+  if (directing) return directing;
+  if (!force && Date.now() < directNextAt) return Promise.resolve(false);
+  if (directRetry) { clearTimeout(directRetry); directRetry = null; }
+  directing = directAttempt(manual).catch(() => false).finally(() => { directing = null; });
+  return directing;
+}
+
+// 先探门再握手，理由见 offscreen.js 的 gate()：Chromium 对反复失败的 WebSocket
+// 握手限流，桥晚到时一轮轮失败的握手会把真正那次也拖慢。桥（ws 库）对普通 GET
+// 回 426；只有回 426 的端口才开 WebSocket。不带凭据、不走缓存、不跟重定向、
+// 限时、只看状态码。返回 'ws' / 'other' / 'down'；没有 fetch 就直接放行。
+function directGate(port, aborts) {
+  if (typeof fetch !== 'function') return Promise.resolve('ws');
+  return new Promise((resolve) => {
+    let done = false;
+    const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      clearTimeout(t);
+      aborts.delete(stop);
+      resolve(v);
+    };
+    const stop = () => { try { ctl?.abort(); } catch { /* 已经结束 */ } finish('down'); };
+    aborts.add(stop);
+    const t = setTimeout(stop, DIRECT_GATE_MS);
+    let req;
+    try {
+      req = fetch(`http://127.0.0.1:${port}/`, {
+        method: 'GET', cache: 'no-store', credentials: 'omit', redirect: 'error',
+        referrerPolicy: 'no-referrer', signal: ctl?.signal,
+      });
+    } catch { return finish('down'); }
+    Promise.resolve(req).then((res) => {
+      directFetchWorks = true;
+      try { res.body?.cancel?.()?.catch?.(() => {}); } catch { /* 不要 body */ }
+      finish(res.status === 426 ? 'ws' : 'other');
+    }, () => finish('down'));
+  });
+}
+
+async function directAttempt(manual) {
+  if (directWs) closeDirect();   // 半开的旧连接：别让它挡住重连
+  const upsAtStart = offscreenUps;
   // 两条腿必须报同一个 instanceId：桥认的是实例不是连接，报岔了
   // 就会被当成两个 Chrome 并存，谁也不替换谁。
   const iid = await instanceId();
   const label = await profileLabel();
   const at = await loadedAt();
-  for (const port of PORTS) {
-    try {
-      directWs = await new Promise((resolve, reject) => {
-        const sock = new WebSocket(`ws://127.0.0.1:${port}`);
-        const t = setTimeout(() => { sock.close(); reject(new Error('timeout')); }, 1500);
-        sock.onopen = () => sock.send(JSON.stringify({
-          type: 'hello', role: 'extension', extId: chrome.runtime.id,
-          version: chrome.runtime.getManifest().version,
-          instanceId: iid, profileLabel: label, loadedAt: at, headless: isHeadless(),
-          chrome: (navigator.userAgent.match(/Chrome\/([\d.]+)/) || [])[1], v: 1,
-        }));
-        sock.onmessage = (ev) => {
-          const m = JSON.parse(ev.data);
-          if (m.type !== 'welcome') { clearTimeout(t); sock.close(); return reject(new Error('rejected')); }
-          clearTimeout(t);
+  const hello = JSON.stringify({
+    type: 'hello', role: 'extension', extId: chrome.runtime.id,
+    version: chrome.runtime.getManifest().version,
+    instanceId: iid, profileLabel: label, loadedAt: at, headless: isHeadless(),
+    chrome: (navigator.userAgent.match(/Chrome\/([\d.]+)/) || [])[1], v: 1,
+  });
+  // 探门从没拿到过任何 HTTP 回应（fetch 可能被拦）时，限频地盲连一轮，别把连接永远挡在门外
+  const ungated = typeof fetch === 'function' && !directFetchWorks
+    && (manual || Date.now() - directLastUngated >= DIRECT_UNGATED_EVERY);
+  if (ungated) directLastUngated = Date.now();
+  const won = await new Promise((resolve) => {
+    const live = new Set();
+    const aborts = new Set();
+    let pending = PORTS.length;
+    let done = false;
+    const drop = (sock) => {
+      sock.onopen = sock.onmessage = sock.onerror = sock.onclose = null;
+      try { sock.close(); } catch { /* 已经废了 */ }
+    };
+    const finish = (sock) => {
+      if (done) return;
+      done = true;
+      for (const s of live) drop(s);
+      live.clear();
+      for (const stop of [...aborts]) stop();
+      resolve(sock);
+    };
+    const dial = (port) => {
+      let sock;
+      try { sock = new WebSocket(`ws://127.0.0.1:${port}`); } catch { if (--pending === 0) finish(null); return; }
+      live.add(sock);
+      let over = false;
+      const lose = () => {
+        if (over) return;
+        over = true;
+        clearTimeout(t);
+        live.delete(sock);
+        drop(sock);
+        if (--pending === 0) finish(null);
+      };
+      const t = setTimeout(lose, DIRECT_PROBE_MS);
+      sock.onopen = () => { try { sock.send(hello); } catch { lose(); } };
+      sock.onmessage = (ev) => {
+        let m;
+        try { m = JSON.parse(ev.data); } catch { return lose(); }
+        if (done || m?.type !== 'welcome') return lose();
+        over = true;
+        clearTimeout(t);
+        live.delete(sock);
+        // 探的途中 offscreen 已经连上了：这条就别收了，收下会把它顶掉
+        if (offscreenUps !== upsAtStart) { drop(sock); return finish(null); }
+        // 同步收下：welcome 之后紧跟着的在线名单直接走正式处理器，一条不丢
+        directWs = sock;
+        directLastRx = Date.now();
+        directBridgeVersion = String(m.bridge || '');
+        sock.onmessage = (e) => {
+          if (directWs !== sock) return;
           directLastRx = Date.now();
-          directBridgeVersion = String(m.bridge || '');
-          sock.onmessage = (e) => {
-            directLastRx = Date.now();
-            const x = JSON.parse(e.data);
-            if (x.type === 'pong') return;
-            if (x.type === 'ping') { if (sock.readyState === 1) sock.send(JSON.stringify({ type: 'pong' })); return; }
-            onMessage(x);
-          };
-          sock.onclose = () => { directWs = null; stopDirectPing(); setBadge(false); };
-          sock.onerror = () => {};
-          resolve(sock);
+          let x;
+          try { x = JSON.parse(e.data); } catch { return; }
+          if (x.type === 'pong') return;
+          if (x.type === 'ping') { if (sock.readyState === 1) sock.send(JSON.stringify({ type: 'pong' })); return; }
+          onMessage(x);
         };
-        sock.onerror = () => { clearTimeout(t); reject(new Error('error')); };
+        sock.onclose = () => {
+          if (directWs !== sock) return;   // 已经被替换/主动关掉的旧连接，不许改新状态
+          directWs = null;
+          stopDirectPing();
+          void refreshBadge();
+          scheduleDirectRetry();
+        };
+        sock.onerror = () => {};
+        finish(sock);
+      };
+      sock.onerror = lose;
+      sock.onclose = lose;
+    };
+    for (const port of PORTS) {
+      if (ungated) { dial(port); continue; }
+      directGate(port, aborts).then((v) => {
+        if (done) return;
+        if (v === 'ws') dial(port);
+        else if (--pending === 0) finish(null);
       });
-      startDirectPing();
-      setBadge(true);
-      noteBridgeVersion(directBridgeVersion);
-      void flushOutbox(async (m) => { if (directWs?.readyState === 1) directWs.send(JSON.stringify(m)); });
-      return;
-    } catch { /* 换下一个端口 */ }
+    }
+  });
+  if (!won) {
+    if (offscreenUps !== upsAtStart) return true;   // 没收，是因为 offscreen 那条连上了
+    directBackoff = Math.min(Math.max(directBackoff * 2, 250), DIRECT_MAX_BACKOFF);
+    directNextAt = Date.now() + directBackoff;
+    scheduleDirectRetry();
+    return false;
   }
-  setBadge(false);
+  directBackoff = 0;
+  directNextAt = 0;
+  startDirectPing();
+  setBadge(true);
+  noteBridgeVersion(directBridgeVersion);
+  void flushOutbox(async (m) => { if (directWs?.readyState === 1) directWs.send(JSON.stringify(m)); });
+  return true;
+}
+
+// 兜底腿自己的重试，只在 offscreen 建不起来时跑（那时没有别人在连）。
+// 封顶 4 秒：桥晚到时（开机后才起、CLI 只等 8 秒）也来得及接上。
+function scheduleDirectRetry() {
+  if (directRetry || offscreenFailed === null) return;
+  const wait = Math.max(directNextAt - Date.now(), 250);
+  directRetry = setTimeout(() => {
+    directRetry = null;
+    if (offscreenFailed !== null) void directConnect();
+  }, wait);
 }
 
 // 兜底腿也要验回音，理由和 offscreen 那条腿完全一样：半开时 readyState
@@ -321,14 +476,12 @@ function startDirectPing() {
     const now = Date.now();
     const slept = now - directLastTick > 30000;   // 两拍没跑到 = 机器睡过，墙钟差不作数（同 offscreen）
     directLastTick = now;
-    if (directWs?.readyState !== 1) return directConnect();
+    if (directWs?.readyState !== 1) return void directConnect();
     if (slept) { directLastRx = now; directWs.send(JSON.stringify({ type: 'ping' })); return; }
     if (now - directLastRx > DIRECT_DEAD_MS) {
-      try { directWs.close(); } catch { /* 已经废了 */ }
-      directWs = null;
-      stopDirectPing();
-      setBadge(false);
-      return directConnect();
+      closeDirect();
+      void refreshBadge();
+      return void directConnect(true);
     }
     directWs.send(JSON.stringify({ type: 'ping' }));
   }, 15000);
@@ -3267,6 +3420,60 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const veilMarks = (tabId, on) =>
   chrome.tabs.sendMessage(tabId, { __hcMark: 'stealth', on }).then((r) => !!r?.ok).catch(() => false);
 
+// ---------- 自愈：启动 / 安装 / alarm / 手动重连共用的一条路 ----------
+//
+// 单飞：这几个入口经常同一时刻一起到（浏览器启动时 SW 顶层、onStartup、
+// 第一个 alarm 几乎同时跑），各自起一轮的话两条腿会同时往桥上连，
+// 桥只认一个实例的一条连接、后来者把前一个踢掉——就是 8-29 抓到的每秒互相挤兑。
+//
+// 顺序：先让 offscreen 那条腿尽力——kick 会**等它这一轮连完**再回话（有界，几秒）。
+// 它连上了，兜底腿就关掉；它认真试过、回话说桥够不着，SW 自己试也够不着，
+// 不去抢；只有它没回话（文档没起来 / 坏了）或者说的是别的原因，才自己顶上——
+// 「文档建起来了却连不上」是踩过的死局，判据永远是连上了没有，不是文档在不在。
+const KICK_MS = 6000;          // offscreen 一轮最多 ~4.5 秒（身份 2 + 探门 1 + 握手 1.5），留余量
+const KICK_RETRY_WINDOW = 2000;
+let healing = null;
+// manual：用户在侧栏点了「重连」。探门不可信时两条腿都允许立刻盲连一轮。
+function heal(manual = false) {
+  if (healing) return healing;
+  healing = (async () => {
+    try {
+      const offscreenOk = await ensureOffscreen();
+      if (offscreenOk) {
+        const r = await kickOffscreen(manual);
+        if (r?.connected) { closeDirect(); setBadge(true); return; }
+        if (r && r.error === 'unreachable') { setBadge(directFresh()); return; }
+      }
+      await directConnect(true, manual);
+      setBadge(await connected());
+    } catch {
+      /* 自愈绝不向外抛：下一个 alarm 再来 */
+    } finally {
+      healing = null;
+    }
+  })();
+  return healing;
+}
+
+// 刚建好的 offscreen 文档可能还没装上监听器，这时 sendMessage 会当场回
+// 「没有接收方」。短暂重试一下，别把「还没起来」误判成「坏了」而去开兜底腿
+// ——那正好和它自己的首轮连接撞车。挂住不回话则直接按坏了处理。
+async function kickOffscreen(manual = false) {
+  const until = Date.now() + KICK_RETRY_WINDOW;
+  for (;;) {
+    let timer;
+    const r = await Promise.race([
+      chrome.runtime.sendMessage({ __hcBridge: 'kick', manual }).catch(() => null),
+      new Promise((res) => { timer = setTimeout(() => res('timeout'), KICK_MS); }),
+    ]);
+    clearTimeout(timer);
+    if (r === 'timeout') return null;
+    if (r && typeof r === 'object' && 'connected' in r) return r;
+    if (Date.now() >= until) return null;
+    await sleep(250);
+  }
+}
+
 // ---------- 生命周期 ----------
 
 // 点工具栏图标 = 打开侧栏。状态、开关、当前页 agent 在做什么都在那里（原 popup 并入）。
@@ -3276,6 +3483,7 @@ chrome.sidePanel?.setPanelBehavior({ openPanelOnActionClick: true }).catch(() =>
 // 首装时打开欢迎页，它会实时探测本地端，连上就变绿。更新不打扰。
 chrome.runtime.onInstalled.addListener(({ reason }) => {
   if (reason === 'install') chrome.tabs.create({ url: chrome.runtime.getURL('welcome.html') }).catch(() => {});
+  void heal();   // 首装 / 更新：立刻连，不等第一个 alarm
 });
 
 // alarm 是 SW 被回收之后唯一能把它叫醒的东西，所以**每次 SW 醒来都重建一遍**，
@@ -3286,26 +3494,17 @@ chrome.runtime.onInstalled.addListener(({ reason }) => {
 // 「没 alarm + 没 socket」就等于扩展永久哑掉，而且一声不响。
 // create 同名 alarm 是幂等的（覆盖），重复调用没有代价。
 chrome.alarms.create('hc-keepalive', { periodInMinutes: 0.5 });
-chrome.runtime.onStartup.addListener(() => chrome.alarms.create('hc-keepalive', { periodInMinutes: 0.5 }));
+chrome.runtime.onStartup.addListener(() => {
+  chrome.alarms.create('hc-keepalive', { periodInMinutes: 0.5 });
+  void heal();   // 浏览器 / 电脑重启：立刻连
+});
 // SW 上一条命里挂着的调试会话，浏览器还替它留着——连同那条黄带子。
 // 每次启动扫一遍，否则用户会看到一条永远摘不掉的「已开始调试此浏览器」。
 cdp.reapOrphans();
 // SW 被回收后靠 alarm 复活。醒来只认一个判据：**现在连上了没有**。
 // 没连上就先把 offscreen 扶起来，还不行就自己顶上——这是「装完就自动连上、
 // 永远不需要用户手点」的最后一道保险，所以判据必须是连通性本身。
-chrome.alarms?.onAlarm.addListener(async () => {
-  await ensureOffscreen();
-  if (await connected()) return setBadge(true);
-  // 先让 offscreen 那条腿尽力——kick 会等它把五个端口探完再回话。
-  // 不等就直接自己顶上的话，两条腿会同时往桥上连，而桥只认一个、后来者
-  // 把前一个踢掉、被踢的立刻重连再踢回去，就是 8-29 抓到的每秒互相挤兑。
-  // 但也只让它这一次：「文档建起来了却连不上」是踩过的死局，
-  // 判据永远是连上了没有，不是文档在不在。
-  const kicked = await chrome.runtime.sendMessage({ __hcBridge: 'kick' }).catch(() => null);
-  if (kicked?.connected) return setBadge(true);
-  await directConnect();
-  setBadge(await connected());
-});
+chrome.alarms?.onAlarm.addListener(() => heal());
 chrome.tabs.onRemoved.addListener(async (tabId) => {
   // 全局槽 + 所有会话级槽一次扫清，别留指向死 tab 的槽
   const all = await chrome.storage.local.get(null);
@@ -3351,9 +3550,12 @@ chrome.runtime.onMessage.addListener((m, sender, sendResponse) => {
   // offscreen 真的连上了，把 SW 自己那条兜底 socket 关掉——
   // 两条同时连着的话，桥「同时只认一个扩展」，会互相踢，命令随机丢
   if (m?.__hcBridge === 'up') {
+    offscreenUps++;
+    // 先摘掉兜底腿（摘处理器再关，它的 onclose 才不会把灯改回灰色），再亮灯
+    closeDirect();
+    if (directRetry) { clearTimeout(directRetry); directRetry = null; }
     setBadge(true);
     noteBridgeVersion(m.bridge);
-    if (directWs) { stopDirectPing(); try { directWs.close(); } catch { /* 已经废了 */ } directWs = null; }
     // 断线期间攒下的回执，连上就补发——桥那侧留着宽限等它们
     void flushOutbox((msg) => chrome.runtime.sendMessage({ __hcBridge: 'out', msg }).catch(() => null));
     return false;
@@ -3373,7 +3575,8 @@ chrome.runtime.onMessage.addListener((m, sender, sendResponse) => {
   // 同理，它也够不着 chrome.storage，连接状态托这边落盘
   if (m?.__hcBridge === 'status') {
     chrome.storage.session.set({ bridgeConnected: !!m.connected }).catch(() => {});
-    setBadge(!!m.connected);
+    // offscreen 断了不等于扩展断了：兜底腿可能正连着
+    setBadge(!!m.connected || directFresh());
     return false;
   }
 
@@ -3398,8 +3601,7 @@ chrome.runtime.onMessage.addListener((m, sender, sendResponse) => {
   }
   if (m.__hcPopup === 'connect') {
     (async () => {
-      if (await ensureOffscreen()) await chrome.runtime.sendMessage({ __hcBridge: 'kick' }).catch(() => {});
-      if (!(await connected())) await directConnect();
+      await heal(true);
       const s = await connState();
       setBadge(s.connected);
       sendResponse(s);
@@ -3453,9 +3655,6 @@ chrome.runtime.onMessage.addListener((m, sender, sendResponse) => {
 });
 
 // SW 每次醒来（安装、浏览器启动、alarm 唤醒、offscreen 递消息）都会跑到这里。
-// 给 offscreen 一点时间自己连上，它没连上就自己顶。
-(async () => {
-  await ensureOffscreen();
-  await sleep(2000);
-  if (!(await connected())) await directConnect();
-})();
+// 立刻自愈，不再先干等 2 秒：kick 会并入 offscreen 正在进行的那一轮，
+// 连着的话一来一回就结束，没连着才真的去连。
+void heal();

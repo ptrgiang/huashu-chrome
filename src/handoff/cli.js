@@ -90,9 +90,19 @@ function grantsText(report) {
   return lines.join('\n');
 }
 
+// Only the real CLI passes deps.ensureBridge (src/cli.js): after a reboot nothing
+// has started the local bridge yet. It runs once the arguments are valid, so bad
+// usage never starts anything; injected tests leave it out. Its failure is not
+// reported here: the connect that follows gives the authoritative, sanitized error.
+async function ensureBridgeReady(deps) {
+  if (typeof deps.ensureBridge !== 'function') return;
+  try { await deps.ensureBridge(); } catch { /* reported by the connect below */ }
+}
+
 /**
  * Entry for `run` and `grants`. Returns the process exit code.
  * deps (tests): getSession, getStatus, spawn, stdout, stderr, clientOptions.
+ * deps.ensureBridge (real CLI only): start the local bridge if it is not running.
  */
 export async function runCli(cmd, argv, deps = {}) {
   const stdout = deps.stdout || process.stdout;
@@ -100,11 +110,13 @@ export async function runCli(cmd, argv, deps = {}) {
   try {
     if (cmd === 'grants') {
       const opts = parseGrants(argv);
+      await ensureBridgeReady(deps);
       const report = await (deps.getStatus || getStatus)({ ...(deps.clientOptions || {}), profile: opts.profile });
       stdout.write((opts.json ? JSON.stringify(report) : grantsText(report)) + '\n');
       return 0;
     }
     const opts = parseRun(argv);
+    await ensureBridgeReady(deps);
     const session = await (deps.getSession || getSession)({
       ...(deps.clientOptions || {}), grant: opts.grant, profile: opts.profile, tabId: opts.tabId, storeId: opts.storeId,
     });

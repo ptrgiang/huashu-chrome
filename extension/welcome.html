@@ -40,6 +40,12 @@
   .live.ok { color: var(--ok); font-weight: 600; }
   .live.ok .dot { background: var(--ok); animation: none; }
   @keyframes wait { 0%, 100% { opacity: 1; } 50% { opacity: .3; } }
+  .offline { margin-top: 14px; padding-top: 12px; border-top: 1px dashed var(--line); }
+  .offline-title { margin: 0; font-size: 14px; color: var(--ink); font-weight: 500; }
+  .offline-note { margin: 8px 0 0; font-size: 13px; color: var(--mute); }
+  .cmd-label { margin-top: 10px; font-size: 12.5px; color: var(--mute); }
+  .cmd-label + .cmd { margin-top: 4px; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .foot { margin-top: 24px; color: var(--mute); font-size: 13px; }
   a { color: var(--accent); }
 </style>
@@ -63,9 +69,14 @@
     <li id="step2">
       <span class="n">2</span>
       <h3 data-i18n="welcome_step2_title">在终端里跑一行，接上你的 agent</h3>
-      <div class="d"><span data-i18n="welcome_step2_before_node">它会自动找到你电脑上装着的 AI agent，逐个配好。需要先装 </span><a href="https://nodejs.org" target="_blank" rel="noopener" data-i18n="welcome_nodejs_link">Node.js</a><span data-i18n="welcome_step2_after_node">（20 以上）。</span>
-        <div class="cmd"><code id="cmd">npx -y huashu-chrome@latest install</code><button id="copy" data-i18n="welcome_copy">复制</button></div>
-        <div class="live" id="live"><span class="dot"></span><span id="livetxt" data-i18n="welcome_waiting_for_connection">等待本地端连上…（agent 第一次用它时会自动拉起）</span></div>
+      <div class="d"><span id="step2Before" data-i18n="welcome_step2_before_node">它会自动找到你电脑上装着的 AI agent，逐个配好。需要先装 </span><a href="https://nodejs.org" target="_blank" rel="noopener" data-i18n="welcome_nodejs_link">Node.js</a><span data-i18n="welcome_step2_after_node">（20 以上）。</span>
+        <div class="cmd"><code id="cmd">npx -y huashu-chrome@latest install</code><button id="copy" type="button" data-i18n="welcome_copy">复制</button></div>
+        <div class="live" id="live" role="status"><span class="dot"></span><span id="livetxt" data-i18n="welcome_waiting_for_connection">等待本地端连上…（agent 第一次用它时会自动拉起）</span></div>
+        <div class="offline" id="offline" hidden>
+          <p class="offline-title" data-i18n="welcome_offline_title">以前装过？打开已配置的 AI 应用，或在终端启动本地端：</p>
+          <div id="offlineCmds"></div>
+          <p class="offline-note" data-i18n="welcome_offline_reload_note">重新加载扩展拉不起本地端。</p>
+        </div>
       </div>
     </li>
 
@@ -73,7 +84,7 @@
       <span class="n">3</span>
       <h3 data-i18n="welcome_step3_title">对你的 agent 说一句</h3>
       <div class="d"><span data-i18n="welcome_step3_before_example">重启 agent 后，试试这样说：</span>
-        <div class="cmd"><code id="say" data-i18n="welcome_agent_example">用 huashu-chrome 打开小红书，看看我最近一篇笔记的数据</code><button id="copy2" data-i18n="welcome_copy">复制</button></div>
+        <div class="cmd"><code id="say" data-i18n="welcome_agent_example">用 huashu-chrome 打开小红书，看看我最近一篇笔记的数据</code><button id="copy2" type="button" data-i18n="welcome_copy">复制</button></div>
       </div>
     </li>
 
@@ -84,7 +95,7 @@
     </li>
   </ol>
 
-  <div class="foot"><span data-i18n="welcome_doctor_footer_before">卡住了？在终端跑 </span><code style="padding:2px 6px">npx huashu-chrome doctor</code><span data-i18n="welcome_doctor_footer_after">，它会告诉你卡在哪一步。</span></div>
+  <div class="foot"><span data-i18n="welcome_doctor_footer_before">卡住了？在终端跑 </span><code id="doctorCmd" style="padding:2px 6px">npx huashu-chrome doctor</code><span data-i18n="welcome_doctor_footer_after">，它会告诉你卡在哪一步。</span></div>
 </div>
 
 <script type="module" src="welcome.js"></script>

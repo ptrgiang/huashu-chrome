@@ -3,11 +3,16 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title data-i18n="panel_grants_heading">Share login with local scripts</title>
+<link rel="stylesheet" href="handoff/sites.css" />
 <style>
-  :root { color-scheme: light dark; --bg: #fafaf9; --card: #fff; --ink: #1c1917; --mute: #78716c; --line: rgba(0,0,0,.07); --ok: #16a34a; --accent: #2563eb; }
+  :root { color-scheme: light dark; --bg: #fafaf9; --card: #fff; --ink: #1c1917; --mute: #78716c; --line: rgba(0,0,0,.07);
+          --soft: rgba(0,0,0,.04); --ok: #16a34a; --bad: #dc2626; --accent: #2563eb; }
   @media (prefers-color-scheme: dark) {
-    :root { --bg: #161616; --card: #1f1f1f; --ink: #f2f2f2; --mute: #a1a1aa; --line: rgba(255,255,255,.08); --ok: #22c55e; --accent: #60a5fa; }
+    :root { --bg: #161616; --card: #1f1f1f; --ink: #f2f2f2; --mute: #a1a1aa; --line: rgba(255,255,255,.08);
+            --soft: rgba(255,255,255,.05); --ok: #22c55e; --bad: #f87171; --accent: #60a5fa; }
   }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
   body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; }
   main { max-width: 640px; margin: 40px auto; padding: 0 16px; }
   section { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; }
@@ -23,12 +28,13 @@
   .toggle:disabled { opacity: .45; cursor: default; }
   .toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   .setting-status { color: var(--mute); font-size: 12px; margin: 0; }
+  @media (max-width: 480px) { main { margin: 16px auto; padding: 0 10px; } section { padding: 14px 12px; } }
 </style>
 <main>
-  <section>
-    <h1 data-i18n="panel_grants_heading">Share login with local scripts</h1>
-    <p class="hint" data-i18n="panel_grant_hint"></p>
-    <div id="grants"></div>
+  <section aria-labelledby="grantsHeading">
+    <h1 id="grantsHeading" data-i18n="panel_grants_heading">Share login with local scripts</h1>
+    <p class="hint" id="grantsHint" data-i18n="panel_grant_hint"></p>
+    <div id="grants" aria-describedby="grantsHint"></div>
   </section>
 </main>
 <script type="module" src="options.js"></script>

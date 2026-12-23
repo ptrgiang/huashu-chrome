@@ -24,7 +24,7 @@
     "message": "重连"
   },
   "ui_panel_reconnect_hint": {
-    "message": "插件还在运行，只是断开了与本地端的连接"
+    "message": "“重连”只会重试连接，无法启动没在运行的本地端。"
   },
   "ui_panel_settings_heading": {
     "message": "设置"
@@ -161,6 +161,30 @@
   "ui_panel_reconnect_connecting": {
     "message": "连接中…"
   },
+  "ui_panel_pill_reconnecting": {
+    "message": "正在重连…"
+  },
+  "ui_panel_copy_command": {
+    "message": "复制命令：$1"
+  },
+  "ui_panel_cli_heartbeat_short": {
+    "message": "上次心跳：$1。"
+  },
+  "ui_panel_cli_start_after_reboot": {
+    "message": "打开已配置的 AI 应用即可启动它，也可以在终端启动本地端："
+  },
+  "ui_panel_cmd_if_cli": {
+    "message": "已安装 huashu-chrome 命令时"
+  },
+  "ui_panel_cmd_in_fork": {
+    "message": "或在本 fork 的目录中"
+  },
+  "ui_panel_cli_first_install_fork": {
+    "message": "首次安装？在本 fork 的目录中，缺依赖时先运行 npm ci，再运行："
+  },
+  "ui_panel_cli_update_fork": {
+    "message": "本地端 v$1 与扩展 v$2 不匹配。请在本 fork 的目录中重新安装，然后重启 agent："
+  },
   "ui_welcome_document_title": {
     "message": "huashu-chrome 已就绪"
   },
@@ -223,6 +247,18 @@
   },
   "ui_welcome_doctor_footer_after": {
     "message": "，它会告诉你卡在哪一步。"
+  },
+  "ui_welcome_step2_fork_before_node": {
+    "message": "在本 fork 的代码目录中运行（缺依赖时先运行 npm ci）。需要先安装 "
+  },
+  "ui_welcome_connecting": {
+    "message": "正在尝试连接…"
+  },
+  "ui_welcome_offline_title": {
+    "message": "以前装过？打开已配置的 AI 应用，或在终端启动本地端："
+  },
+  "ui_welcome_offline_reload_note": {
+    "message": "重新加载扩展无法启动本地端。"
   },
   "overlay_ask_default_title": {
     "message": "huashu-chrome 需要你搭把手",
@@ -299,7 +335,7 @@
     "message": "把登录状态借给本机脚本"
   },
   "ui_panel_grant_hint": {
-    "message": "用 huashu-chrome run --grant 启动的脚本可以使用此 Chrome 配置文件在这个站点的登录。Cookie 值不经过 agent。最后一个站点关闭时会交还 Cookie 权限。"
+    "message": "粘贴站点网址并起个名字。只有受支持的站点能把登录借给 huashu-chrome run --grant 启动的脚本。共享默认关闭。Cookie 值不会经过 agent。"
   },
   "ui_panel_grant_active": {
     "message": "此 Chrome 配置文件已开启。"
@@ -318,6 +354,126 @@
   },
   "ui_panel_grant_revokeError": {
     "message": "共享已关闭，但未能撤销 Cookie 权限，请检查扩展程序在 Chrome 中的权限。"
+  },
+  "ui_panel_sites_add_heading": {
+    "message": "添加站点"
+  },
+  "ui_panel_sites_url_label": {
+    "message": "站点地址"
+  },
+  "ui_panel_sites_url_placeholder": {
+    "message": "https://example.com"
+  },
+  "ui_panel_sites_name_label": {
+    "message": "显示名称"
+  },
+  "ui_panel_sites_name_placeholder": {
+    "message": "例如：店铺后台"
+  },
+  "ui_panel_sites_add": {
+    "message": "添加站点"
+  },
+  "ui_panel_sites_adding": {
+    "message": "正在添加…"
+  },
+  "ui_panel_sites_added": {
+    "message": "已添加“$1”。"
+  },
+  "ui_panel_sites_list_label": {
+    "message": "已保存的站点"
+  },
+  "ui_panel_sites_loading": {
+    "message": "正在读取站点…"
+  },
+  "ui_panel_sites_load_error": {
+    "message": "无法读取已保存的站点。"
+  },
+  "ui_panel_sites_retry": {
+    "message": "重试"
+  },
+  "ui_panel_sites_empty_title": {
+    "message": "还没有站点"
+  },
+  "ui_panel_sites_empty_body": {
+    "message": "此配置文件只保存域名和显示名称。"
+  },
+  "ui_panel_sites_supported": {
+    "message": "可共享"
+  },
+  "ui_panel_sites_browser_only": {
+    "message": "仅浏览器"
+  },
+  "ui_panel_sites_browser_only_hint": {
+    "message": "可在 Chrome 中打开此站点，不支持共享登录。"
+  },
+  "ui_panel_sites_scope": {
+    "message": "共享 $1 的登录"
+  },
+  "ui_panel_sites_share_toggle": {
+    "message": "把登录借给本机脚本"
+  },
+  "ui_panel_sites_share_aria": {
+    "message": "把 $1 的登录借给本机脚本"
+  },
+  "ui_panel_sites_open": {
+    "message": "打开"
+  },
+  "ui_panel_sites_open_aria": {
+    "message": "在新标签页中打开 $1"
+  },
+  "ui_panel_sites_rename": {
+    "message": "重命名"
+  },
+  "ui_panel_sites_rename_aria": {
+    "message": "重命名 $1"
+  },
+  "ui_panel_sites_rename_label": {
+    "message": "$1 的新名称"
+  },
+  "ui_panel_sites_save": {
+    "message": "保存"
+  },
+  "ui_panel_sites_cancel": {
+    "message": "取消"
+  },
+  "ui_panel_sites_renamed": {
+    "message": "已重命名为“$1”。"
+  },
+  "ui_panel_sites_remove": {
+    "message": "移除"
+  },
+  "ui_panel_sites_remove_aria": {
+    "message": "移除 $1"
+  },
+  "ui_panel_sites_remove_confirm": {
+    "message": "要从此配置文件的列表中移除“$1”吗？"
+  },
+  "ui_panel_sites_remove_confirm_shared": {
+    "message": "要移除“$1”吗？它的登录共享会关闭。"
+  },
+  "ui_panel_sites_remove_yes": {
+    "message": "移除"
+  },
+  "ui_panel_sites_removed": {
+    "message": "已移除“$1”。"
+  },
+  "ui_panel_sites_err_invalidName": {
+    "message": "请输入 1–80 个字符的名称，不含隐藏字符。"
+  },
+  "ui_panel_sites_err_invalidUrl": {
+    "message": "请输入 HTTPS 地址，例如 https://example.com。"
+  },
+  "ui_panel_sites_err_duplicate": {
+    "message": "此站点已在列表中。"
+  },
+  "ui_panel_sites_err_limit": {
+    "message": "最多可保存 64 个站点。请先移除一个再添加。"
+  },
+  "ui_panel_sites_err_revokeError": {
+    "message": "已移除，但 Cookie 权限仍未撤销，请在 Chrome 中检查扩展程序权限。"
+  },
+  "ui_panel_sites_err_error": {
+    "message": "无法保存更改，请重试。"
   },
   "ui_panel_profile_heading": {
     "message": "当前 Chrome 配置文件"
